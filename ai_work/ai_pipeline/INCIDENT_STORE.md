@@ -1,0 +1,156 @@
+# V1 Part 2 — Durable incident storage and lifecycle
+
+This increment adds a local SQLite database using Python's standard library.
+It does not introduce a server database, web API, approved actions, a real
+executor, or an automatic diagnosis worker. The existing JSON runner remains
+available; the store CLI is a manual, persistent version of the diagnosis path.
+
+## Source of truth
+
+| Table | Purpose |
+|---|---|
+| incidents | Immutable detection snapshot, current lifecycle state, analysis result, lease and export metadata |
+| incident_history | Append-only state-transition history (within the application API) |
+| detection_signals | Latest cooldown/termination marker by namespace, service, failure type, pod UID and container |
+
+New incident insertion, signal suppression, and initial history are one
+transaction. Concurrent detection attempts for the same signal/cooldown
+are rechecked inside that transaction. The SQLite schema is identified and
+versioned; unknown versions or unrelated databases are rejected. SQLite
+serializes writes; WAL is enabled where supported. It is a single-host,
+single-cluster database, not a distributed SaaS datastore.
+
+The Watcher writes **SQLite first**, then publishes JSON as an atomic
+compatibility export. If a JSON export fails, the incident remains pending;
+individual failed exports are retried without blocking other pending exports.
+A restart after file publication but before acknowledgement recognizes the
+identical file. Conflicting files are never intentionally overwritten; keep
+the directory private and investigate conflicts before moving any files.
+
+Existing `OPEN` JSON snapshots remain compatible. Their snapshot status is
+not overwritten by later analysis. The database stores a separate lifecycle
+state. Legacy RESOLVED snapshots are not imported as active incidents because
+this increment cannot establish historical recovery independently.
+
+## Lifecycle
+
+```mermaid
+stateDiagram-v2
+    [*] --> DETECTED
+    DETECTED --> ANALYZING: claim
+    ANALYZING --> ANALYZING: reclaim expired lease
+    ANALYZING --> ANALYSIS_FAILED: failure
+    ANALYSIS_FAILED --> ANALYZING: explicit retry
+    ANALYZING --> AWAITING_HUMAN_APPROVAL: validated result
+    DETECTED --> ESCALATED: local operator
+    ANALYSIS_FAILED --> ESCALATED: local operator
+    AWAITING_HUMAN_APPROVAL --> ESCALATED: local operator
+```
+
+A claim contains an opaque token and an expiration time (300 seconds by default).
+Active claims exclude concurrent workers; a new claim after expiry invalidates the
+previous token. A reclaimed claim can rerun diagnosis; it cannot reuse a stale
+result. The lease is based on wall-clock time and has no heartbeat in this
+increment. Choose a duration that exceeds the bounded diagnosis request.
+Attempts and transitions survive process exit.
+
+Analysis completion validates the existing diagnosis and remediation proposal
+schemas, verifies the IDs, service and immutable incident evidence, and only
+accepts an unexecuted `PROPOSED` result awaiting human approval. An invalid
+result cannot advance the lifecycle. This is structural validation, not proof
+that the LLM reasoning is accurate. No approval, execution, recovery or
+resolution state can be set by this CLI. Authentication, authorization,
+real recovery and post-approval lifecycle transitions are later V1 work.
+Escalation is a local administrative record, not a notification or a fix.
+
+## Configure and operate (PowerShell)
+
+From the repository root:
+
+```powershell
+$env:INCIDENT_DIR = "$HOME\autotops\incidents"
+$env:AUTOTOPS_DB_PATH = "$env:INCIDENT_DIR\autotops.sqlite3"
+python -m observability.watcher.main
+```
+
+In another terminal with the same environment variables:
+
+```powershell
+python -m ai_work.ai_pipeline.manage_incidents list
+python -m ai_work.ai_pipeline.manage_incidents list --state DETECTED
+python -m ai_work.ai_pipeline.manage_incidents show INC-REPLACE-WITH-ID
+python -m ai_work.ai_pipeline.manage_incidents analyze INC-REPLACE-WITH-ID --diagnoser mock
+python -m ai_work.ai_pipeline.manage_incidents history INC-REPLACE-WITH-ID
+python -m ai_work.ai_pipeline.manage_incidents export-pending
+```
+
+Replace the example ID with an actual ID. The optional `--diagnoser ollama`
+uses the existing local model integration; if analysis fails it is recorded as
+ANALYSIS_FAILED and can be retried using the same command. To require manual
+investigation without execution, use `escalate ID --reason manual-review`.
+The CLI only exposes local operator operations and is not authenticated.
+The `show` command reveals potentially sensitive stored logs; do not publish
+its output or expose the CLI to untrusted users. List output omits evidence.
+
+### Offline smoke test without Kubernetes or Ollama
+
+```powershell
+$demoDb = "$env:TEMP\autotops-part2-demo.sqlite3"
+python -m ai_work.ai_pipeline.manage_incidents --db $demoDb import ai_work/examples/incident-CrashLoopBackOff.json
+python -m ai_work.ai_pipeline.manage_incidents --db $demoDb analyze INC-003 --diagnoser mock
+python -m ai_work.ai_pipeline.manage_incidents --db $demoDb history INC-003
+```
+
+Use a fresh demo DB for a fresh analysis; re-importing the identical sample is
+idempotent and a completed proposal cannot be reclaimed. Mock output is
+synthetic and never performs a cluster-changing action.
+
+### Migrate your existing incident files
+
+Before using a live Watcher with old incidents, keep a backup of the JSON files
+and import the OPEN snapshots deliberately. Use the same database path as the
+Watcher. For example, after checking the directory:
+
+```powershell
+Get-ChildItem $env:INCIDENT_DIR -Filter 'INC-*.json' -File | ForEach-Object {
+    python -m ai_work.ai_pipeline.manage_incidents import $_.FullName
+}
+```
+
+Repeated imports of identical snapshots do not duplicate rows; same-ID
+conflicts are rejected, not overwritten. Individual invalid files are reported
+without deleting them. Imported snapshots do not reconstruct the historical
+signal cooldown/termination marker because older evidence may not identify
+the exact pod/container. Newly detected signals may therefore be emitted once
+after migration. Subsequent detections use durable deduplication.
+
+## Operational limits
+
+- Keep the DB, its SQLite journal/WAL/SHM files, and incident exports private.
+  The database may contain sensitive logs; filesystem permissions depend on the
+  deployment OS. A new POSIX database file is created with mode 0600.
+- Use one Watcher per single-cluster DB. Although the store has transactional
+  concurrent-write handling, multiple observers with inconsistent telemetry
+  should not clear each other's signals.
+- Use a persistent local disk/PVC (not an ephemeral container filesystem).
+  For backup, stop writers and use SQLite's backup API or a consistent snapshot
+  that includes required sidecars. Never copy just the main DB while WAL writes
+  are in progress.
+- Signal health clearing only resets alert cooldown; it **does not** resolve any
+  incident. No destructive actions or live recovery verification occur here.
+- Data retention, PostgreSQL migration, multi-tenant access, distributed
+  processing, authenticated approvals and automated diagnosis are later work.
+
+## Verification
+
+Run from the repository root:
+
+```powershell
+python -m pytest observability/watcher/tests -v
+python -m pytest ai_work/ai_pipeline -v --ignore=ai_work/ai_pipeline/diagnoser/test_ollama.py --ignore=ai_work/ai_pipeline/tests/test_ai_pipeline.py --ignore=ai_work/ai_pipeline/tests/test_all_incidents.py
+```
+
+Part 2 tests cover persistence/restart, cooldown and OOM marker persistence,
+same-ID conflict, transactional rollback, concurrent writes/claims, expired
+lease recovery, failure retry, analysis validation and safe JSON export.
+Live cluster and live Ollama validation remain separate integration milestones.

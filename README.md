@@ -88,6 +88,27 @@ Each target selects pods by its `app` label and reads HTTP metrics scoped by
 This is read-only detection; it does not execute fixes or automatically establish
 recovery. Keep incident files private.
 
+## Persistent incident store and lifecycle
+
+The Watcher now uses a transactionally persisted SQLite database (default
+`$HOME/autotops/incidents/autotops.sqlite3`) with durable signal state and a
+retryable JSON export. Set `AUTOTOPS_DB_PATH` and `INCIDENT_DIR` consistently
+for Watcher and operator CLI on a private, persistent volume.
+
+```powershell
+python -m ai_work.ai_pipeline.manage_incidents list
+python -m ai_work.ai_pipeline.manage_incidents list --state DETECTED
+python -m ai_work.ai_pipeline.manage_incidents analyze INC-REPLACE-WITH-ID --diagnoser mock
+python -m ai_work.ai_pipeline.manage_incidents history INC-REPLACE-WITH-ID
+```
+
+Replace the example ID with an actual listed incident. Analysis is currently
+manual and stops at AWAITING_HUMAN_APPROVAL. The database records immutable
+evidence, transactional lifecycle transitions, analysis attempts and history;
+it does **not** authorize or perform infrastructure changes. See the
+[incident store guide](ai_work/ai_pipeline/INCIDENT_STORE.md) for legacy JSON import,
+leases, retries, safety boundaries, and configuration.
+
 ## Demo deployment
 
 Review failure-simulation endpoints first; they intentionally disrupt the demo application.
@@ -109,6 +130,7 @@ The AI pipeline validates diagnoses and prepares approval-gated remediation hand
 ## Validation Results
 
 ### Automated Tests
+- V1 Part 2: local non-Ollama regression suite **118 passed** (49 Watcher + 69 AI pipeline/storage tests). The durable Watcher and existing mock analysis path were covered; no live Kubernetes/Ollama validation was performed for this increment.
 - Watcher V1 increment: local non-Ollama regression suite **85 passed** (45 watcher tests + 40 AI pipeline tests). Kubernetes and Prometheus calls were mocked; no live-cluster validation was performed for this increment.
 - Previously recorded watcher and AI pipeline validation: **22 passed**.
 - AI pipeline test suite, including lifecycle integration coverage: **33 passed**.

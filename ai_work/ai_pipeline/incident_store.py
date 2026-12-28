@@ -1,0 +1,466 @@
+"""Durable, single-cluster incident storage and pre-approval lifecycle.
+
+SQLite is the source of truth. Detection and deduplication are committed in the
+same transaction. JSON exports are an asynchronous, retryable compatibility
+projection. No method approves, executes or declares a workload recovered.
+"""
+import json
+import logging
+import math
+import os
+import re
+import sqlite3
+import time
+import uuid
+from contextlib import contextmanager
+from dataclasses import dataclass
+from pathlib import Path
+
+from jsonschema import validate
+
+SCHEMAS = Path(__file__).resolve().parents[1] / "schemas"
+INCIDENT_SCHEMA = json.loads((SCHEMAS / "incident.json").read_text(encoding="utf-8"))
+DIAGNOSIS_SCHEMA = json.loads((SCHEMAS / "diagnosis.json").read_text(encoding="utf-8"))
+PROPOSAL_SCHEMA = json.loads((SCHEMAS / "remediation.json").read_text(encoding="utf-8"))
+
+STATES = ("DETECTED", "ANALYZING", "ANALYSIS_FAILED", "AWAITING_HUMAN_APPROVAL", "ESCALATED")
+VERSION = 1
+APPLICATION_ID = 0x41544F50  # "ATOP"
+LOG = logging.getLogger("autotops.incident_store")
+
+
+class IncidentConflict(ValueError):
+    """The same incident ID refers to different immutable evidence."""
+
+
+class LifecycleError(ValueError):
+    """The operation is not valid for the current state or analysis lease."""
+
+
+def default_db_path(env=None):
+    env = os.environ if env is None else env
+    out_dir = Path(env.get("INCIDENT_DIR", str(Path.home() / "autotops" / "incidents")))
+    return Path(env.get("AUTOTOPS_DB_PATH", str(out_dir / "autotops.sqlite3")))
+
+
+def _json(value):
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":"), allow_nan=False)
+
+
+def _validated_payload(incident):
+    validate(incident, INCIDENT_SCHEMA)
+    if not re.fullmatch(r"INC-[A-Za-z0-9-]+", incident["incident_id"]):
+        raise ValueError("Incident ID must be a safe INC- identifier.")
+    if incident["status"] != "OPEN":
+        raise ValueError("Only OPEN detection snapshots can enter the active lifecycle.")
+    for key in ("service", "namespace", "detected_at"):
+        if not incident[key].strip():
+            raise ValueError(f"Incident {key} must not be blank.")
+    return _json(incident)
+
+
+@dataclass(frozen=True)
+class SignalKey:
+    namespace: str
+    service: str
+    failure_type: str
+    pod_uid: str = ""
+    container: str = ""
+
+    def __post_init__(self):
+        if not self.namespace or not self.service:
+            raise ValueError("Signal needs a namespace and service.")
+        if self.failure_type == "HighHTTP5xxRate":
+            if self.pod_uid or self.container:
+                raise ValueError("HTTP signal is service-scoped.")
+        elif self.failure_type in ("CrashLoopBackOff", "OOMKilled"):
+            if not self.pod_uid or not self.container:
+                raise ValueError("Pod signal needs a UID and container.")
+        else:
+            raise ValueError("Unsupported failure signal.")
+
+    def values(self):
+        return (self.namespace, self.service, self.failure_type, self.pod_uid, self.container)
+
+
+@dataclass(frozen=True)
+class AnalysisClaim:
+    incident: dict
+    token: str
+    expires_at: float
+
+
+class IncidentStore:
+    def __init__(self, path, *, clock=time.time):
+        self.path = Path(path)
+        self.clock = clock
+        # Do not change the mode of existing user directories or database files.
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            os.close(fd)
+        self._initialize()
+
+    @contextmanager
+    def _connection(self, *, write=False):
+        conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
+        try:
+            conn.row_factory = sqlite3.Row
+            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA synchronous=FULL")
+            if write:
+                conn.execute("BEGIN IMMEDIATE")
+            yield conn
+            if write:
+                conn.commit()
+        except BaseException:
+            if write:
+                conn.rollback()
+            raise
+        finally:
+            conn.close()
+
+    def _initialize(self):
+        with self._connection(write=True) as conn:
+            version = conn.execute("PRAGMA user_version").fetchone()[0]
+            app_id = conn.execute("PRAGMA application_id").fetchone()[0]
+            if version == VERSION and app_id == APPLICATION_ID:
+                return
+            if version != 0 or app_id != 0:
+                raise RuntimeError("Not a supported AutoTops incident database.")
+            if conn.execute("SELECT name FROM sqlite_master WHERE name NOT LIKE 'sqlite_%' LIMIT 1").fetchone():
+                raise RuntimeError("Refusing to initialize a non-empty, unrelated database.")
+            conn.execute("""
+                CREATE TABLE incidents (
+                    incident_id TEXT PRIMARY KEY,
+                    namespace TEXT NOT NULL,
+                    service TEXT NOT NULL,
+                    failure_type TEXT NOT NULL,
+                    severity TEXT NOT NULL,
+                    payload TEXT NOT NULL,
+                    state TEXT NOT NULL CHECK (state IN (
+                        'DETECTED','ANALYZING','ANALYSIS_FAILED',
+                        'AWAITING_HUMAN_APPROVAL','ESCALATED'
+                    )),
+                    created_at REAL NOT NULL,
+                    updated_at REAL NOT NULL,
+                    exported_at REAL,
+                    export_attempts INTEGER NOT NULL DEFAULT 0,
+                    last_export_error TEXT,
+                    analysis_result TEXT,
+                    attempts INTEGER NOT NULL DEFAULT 0,
+                    lease_token TEXT,
+                    lease_expires_at REAL,
+                    CHECK ((state='ANALYZING' AND lease_token IS NOT NULL
+                            AND lease_expires_at IS NOT NULL)
+                           OR (state!='ANALYZING' AND lease_token IS NULL
+                            AND lease_expires_at IS NULL))
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE incident_history (
+                    sequence INTEGER PRIMARY KEY AUTOINCREMENT,
+                    incident_id TEXT NOT NULL REFERENCES incidents(incident_id),
+                    from_state TEXT,
+                    to_state TEXT NOT NULL,
+                    changed_at REAL NOT NULL,
+                    detail TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE detection_signals (
+                    namespace TEXT NOT NULL,
+                    service TEXT NOT NULL,
+                    failure_type TEXT NOT NULL,
+                    pod_uid TEXT NOT NULL,
+                    container TEXT NOT NULL,
+                    last_emitted_at REAL NOT NULL,
+                    marker TEXT,
+                    incident_id TEXT NOT NULL REFERENCES incidents(incident_id),
+                    PRIMARY KEY(namespace,service,failure_type,pod_uid,container)
+                )
+            """)
+            conn.execute("CREATE INDEX incidents_queue ON incidents(state,created_at,incident_id)")
+            conn.execute("CREATE INDEX incident_export_queue ON incidents(exported_at,created_at)")
+            conn.execute("CREATE INDEX incident_history_lookup ON incident_history(incident_id,sequence)")
+            conn.execute(f"PRAGMA application_id={APPLICATION_ID}")
+            conn.execute(f"PRAGMA user_version={VERSION}")
+        # If another process opened the just-initialized database, WAL setup can
+        # briefly be busy. SQLite rollback-journal transactions remain durable.
+        try:
+            with self._connection() as conn:
+                conn.execute("PRAGMA journal_mode=WAL")
+        except sqlite3.OperationalError:
+            LOG.warning("Could not enable WAL; database remains transactional.")
+
+    @staticmethod
+    def _history(conn, incident_id, before, after, now, detail):
+        conn.execute(
+            "INSERT INTO incident_history(incident_id,from_state,to_state,changed_at,detail) VALUES(?,?,?,?,?)",
+            (incident_id, before, after, now, _json(detail)),
+        )
+
+    @staticmethod
+    def _row(conn, incident_id):
+        row = conn.execute("SELECT * FROM incidents WHERE incident_id=?", (incident_id,)).fetchone()
+        if row is None:
+            raise KeyError(incident_id)
+        return row
+
+    def _insert(self, conn, incident, payload, now):
+        existing = conn.execute("SELECT payload FROM incidents WHERE incident_id=?",
+                                (incident["incident_id"],)).fetchone()
+        if existing is not None:
+            if existing["payload"] != payload:
+                raise IncidentConflict("Incident ID already exists with different evidence.")
+            return False
+        conn.execute("""
+            INSERT INTO incidents(incident_id,namespace,service,failure_type,severity,payload,state,created_at,updated_at)
+            VALUES(?,?,?,?,?,?,'DETECTED',?,?)
+        """, (incident["incident_id"], incident["namespace"], incident["service"],
+              incident["failure_type"], incident["severity"], payload, now, now))
+        self._history(conn, incident["incident_id"], None, "DETECTED", now, {"event": "ingested"})
+        return True
+
+    def ingest(self, incident):
+        """Import an existing OPEN JSON snapshot, idempotently and without rewriting evidence."""
+        payload = _validated_payload(incident)
+        with self._connection(write=True) as conn:
+            return self._insert(conn, incident, payload, self.clock())
+
+    @staticmethod
+    def _signal_row(conn, key):
+        return conn.execute("""
+            SELECT * FROM detection_signals
+            WHERE namespace=? AND service=? AND failure_type=? AND pod_uid=? AND container=?
+        """, key.values()).fetchone()
+
+    @staticmethod
+    def _due(row, key, marker, now, cooldown):
+        if row is None:
+            return True
+        if key.failure_type == "OOMKilled":
+            return row["marker"] != _json(marker)
+        return now - row["last_emitted_at"] >= cooldown
+
+    @staticmethod
+    def _validate_signal(key, marker, cooldown):
+        if not math.isfinite(cooldown) or cooldown <= 0:
+            raise ValueError("Cooldown must be finite and positive.")
+        if key.failure_type == "OOMKilled" and marker is None:
+            raise ValueError("OOM signal needs a termination marker.")
+        if key.failure_type != "OOMKilled" and marker is not None:
+            raise ValueError("Only OOM signals use a termination marker.")
+
+    def signal_due(self, key, *, marker=None, cooldown=300):
+        """Read-only precheck to avoid expensive evidence collection for duplicates."""
+        self._validate_signal(key, marker, cooldown)
+        with self._connection() as conn:
+            return self._due(self._signal_row(conn, key), key, marker, self.clock(), cooldown)
+
+    def record_detection(self, incident, key, *, marker=None, cooldown=300):
+        """Atomically check cooldown/marker, insert incident, update signal and audit history."""
+        payload = _validated_payload(incident)
+        self._validate_signal(key, marker, cooldown)
+        if (incident["namespace"], incident["service"], incident["failure_type"]) != key.values()[:3]:
+            raise ValueError("Signal identity does not match incident.")
+        if key.pod_uid:
+            evidence = incident["evidence"]
+            if evidence["pod_status"].get("uid") != key.pod_uid or evidence.get("affected_container") != key.container:
+                raise ValueError("Signal pod/container does not match incident evidence.")
+        with self._connection(write=True) as conn:
+            now = self.clock()
+            if not self._due(self._signal_row(conn, key), key, marker, now, cooldown):
+                return False
+            if not self._insert(conn, incident, payload, now):
+                return False
+            conn.execute("""
+                INSERT INTO detection_signals(
+                    namespace,service,failure_type,pod_uid,container,last_emitted_at,marker,incident_id
+                ) VALUES(?,?,?,?,?,?,?,?)
+                ON CONFLICT(namespace,service,failure_type,pod_uid,container)
+                DO UPDATE SET last_emitted_at=excluded.last_emitted_at,
+                  marker=excluded.marker,incident_id=excluded.incident_id
+            """, (*key.values(), now, _json(marker) if marker is not None else None, incident["incident_id"]))
+            return True
+
+    def clear_signal(self, key):
+        """Reset a known cleared recurring signal; never assert incident resolution."""
+        if key.failure_type == "OOMKilled":
+            raise ValueError("OOM termination markers are historical, not recurring health signals.")
+        with self._connection(write=True) as conn:
+            conn.execute("""
+                DELETE FROM detection_signals
+                WHERE namespace=? AND service=? AND failure_type=? AND pod_uid=? AND container=?
+            """, key.values())
+
+    def prune_pods(self, namespace, service, live_uids):
+        """Only call after a successful pod list; incident history is never deleted."""
+        live_uids = set(live_uids)
+        with self._connection(write=True) as conn:
+            rows = conn.execute("""
+                SELECT DISTINCT pod_uid FROM detection_signals WHERE namespace=? AND service=? AND pod_uid!=''
+            """, (namespace, service)).fetchall()
+            conn.executemany("""
+                DELETE FROM detection_signals WHERE namespace=? AND service=? AND pod_uid=?
+            """, [(namespace, service, row["pod_uid"]) for row in rows if row["pod_uid"] not in live_uids])
+
+    def signal_count(self):
+        with self._connection() as conn:
+            return conn.execute("SELECT COUNT(*) FROM detection_signals").fetchone()[0]
+
+    @staticmethod
+    def _record(row):
+        return {
+            "incident_id": row["incident_id"], "state": row["state"],
+            "incident": json.loads(row["payload"]),
+            "analysis_result": json.loads(row["analysis_result"]) if row["analysis_result"] else None,
+            "created_at": row["created_at"], "updated_at": row["updated_at"],
+            "exported_at": row["exported_at"], "export_attempts": row["export_attempts"],
+            "last_export_error": row["last_export_error"], "attempts": row["attempts"],
+            "lease_expires_at": row["lease_expires_at"],
+        }
+
+    def get(self, incident_id):
+        with self._connection() as conn:
+            return self._record(self._row(conn, incident_id))
+
+    def list(self, *, state=None, limit=100):
+        if state is not None and state not in STATES:
+            raise ValueError("Unknown lifecycle state.")
+        if not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("Limit must be between 1 and 1000.")
+        with self._connection() as conn:
+            rows = conn.execute("""
+                SELECT incident_id,namespace,service,failure_type,severity,state,
+                       created_at,updated_at,exported_at,export_attempts,last_export_error,
+                       attempts,lease_expires_at
+                FROM incidents WHERE (? IS NULL OR state=?)
+                ORDER BY created_at,incident_id LIMIT ?
+            """, (state, state, limit)).fetchall()
+            return [dict(row) for row in rows]
+
+    def history(self, incident_id):
+        with self._connection() as conn:
+            self._row(conn, incident_id)
+            rows = conn.execute("""
+                SELECT sequence,from_state,to_state,changed_at,detail
+                FROM incident_history WHERE incident_id=? ORDER BY sequence
+            """, (incident_id,)).fetchall()
+            return [dict(row, detail=json.loads(row["detail"])) for row in rows]
+
+    def pending_exports(self, *, limit=100):
+        if not isinstance(limit, int) or not 1 <= limit <= 1000:
+            raise ValueError("Limit must be between 1 and 1000.")
+        with self._connection() as conn:
+            rows = conn.execute("""
+                SELECT payload FROM incidents WHERE exported_at IS NULL
+                ORDER BY export_attempts,created_at,incident_id LIMIT ?
+            """, (limit,)).fetchall()
+            return [json.loads(row["payload"]) for row in rows]
+
+    def mark_exported(self, incident_id):
+        with self._connection(write=True) as conn:
+            self._row(conn, incident_id)
+            conn.execute("""
+                UPDATE incidents SET exported_at=COALESCE(exported_at,?),last_export_error=NULL WHERE incident_id=?
+            """, (self.clock(), incident_id))
+
+    def mark_export_failed(self, incident_id, reason):
+        """Move a failing export behind unattempted records, avoiding head-of-line blocking."""
+        with self._connection(write=True) as conn:
+            self._row(conn, incident_id)
+            conn.execute("""
+                UPDATE incidents SET export_attempts=export_attempts+1,last_export_error=?
+                WHERE incident_id=? AND exported_at IS NULL
+            """, (reason, incident_id))
+
+    def claim_analysis(self, incident_id, *, lease_seconds=300):
+        """Claim or reclaim analysis. A stale claimant cannot commit a result."""
+        if not math.isfinite(lease_seconds) or lease_seconds <= 0:
+            raise ValueError("Lease must be finite and positive.")
+        with self._connection(write=True) as conn:
+            now = self.clock()
+            row = self._row(conn, incident_id)
+            before = row["state"]
+            if before == "ANALYZING":
+                if row["lease_expires_at"] > now:
+                    raise LifecycleError("Analysis already claimed.")
+            elif before not in ("DETECTED", "ANALYSIS_FAILED"):
+                raise LifecycleError(f"Cannot claim analysis from {before}.")
+            token = uuid.uuid4().hex
+            expiry = now + lease_seconds
+            conn.execute("""
+                UPDATE incidents SET state='ANALYZING',updated_at=?,attempts=attempts+1,
+                    lease_token=?,lease_expires_at=? WHERE incident_id=?
+            """, (now, token, expiry, incident_id))
+            self._history(conn, incident_id, before, "ANALYZING", now,
+                          {"event": "lease_reclaimed" if before == "ANALYZING" else "analysis_claimed",
+                           "attempt": row["attempts"] + 1})
+            return AnalysisClaim(json.loads(row["payload"]), token, expiry)
+
+    def _active_claim(self, conn, incident_id, token, now):
+        row = self._row(conn, incident_id)
+        if (row["state"] != "ANALYZING" or not isinstance(token, str) or not token
+                or row["lease_token"] != token or row["lease_expires_at"] <= now):
+            raise LifecycleError("Analysis lease is stale or invalid.")
+        return row
+
+    def finish_analysis(self, incident_id, token, result):
+        """Persist a schema-valid, unapproved proposal against exactly the stored evidence."""
+        required = {"incident_id", "incident", "status", "diagnosis", "proposal", "execution_performed"}
+        if (not isinstance(result, dict) or not required.issubset(result)
+                or set(result) - required - {"message"}):
+            raise ValueError("Invalid analysis result fields.")
+        if (result["status"] != "AWAITING_HUMAN_APPROVAL" or result["execution_performed"] is not False
+                or result["incident_id"] != incident_id):
+            raise ValueError("Only an unexecuted, approval-pending result is accepted.")
+        validate(result["diagnosis"], DIAGNOSIS_SCHEMA)
+        validate(result["proposal"], PROPOSAL_SCHEMA)
+        if (result["diagnosis"]["incident_id"] != incident_id
+                or result["proposal"]["incident_id"] != incident_id
+                or result["proposal"]["status"] != "PROPOSED"):
+            raise ValueError("Mismatched or pre-approved analysis result.")
+        if "message" in result and not isinstance(result["message"], str):
+            raise ValueError("Analysis message must be text.")
+        serialized = _json(result)
+        with self._connection(write=True) as conn:
+            now = self.clock()
+            row = self._active_claim(conn, incident_id, token, now)
+            if _json(result["incident"]) != row["payload"] or result["proposal"]["target"] != row["service"]:
+                raise ValueError("Analysis does not match persisted evidence or service.")
+            conn.execute("""
+                UPDATE incidents SET state='AWAITING_HUMAN_APPROVAL',updated_at=?,analysis_result=?,
+                    lease_token=NULL,lease_expires_at=NULL WHERE incident_id=?
+            """, (now, serialized, incident_id))
+            self._history(conn, incident_id, "ANALYZING", "AWAITING_HUMAN_APPROVAL", now,
+                          {"event": "analysis_completed"})
+
+    def fail_analysis(self, incident_id, token, reason):
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
+            raise ValueError("Failure reason must be a short non-empty operational code.")
+        with self._connection(write=True) as conn:
+            now = self.clock()
+            self._active_claim(conn, incident_id, token, now)
+            conn.execute("""
+                UPDATE incidents SET state='ANALYSIS_FAILED',updated_at=?,
+                    lease_token=NULL,lease_expires_at=NULL WHERE incident_id=?
+            """, (now, incident_id))
+            self._history(conn, incident_id, "ANALYZING", "ANALYSIS_FAILED", now,
+                          {"event": "analysis_failed", "reason": reason})
+
+    def escalate(self, incident_id, reason):
+        if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
+            raise ValueError("Escalation reason must be a short non-empty operational code.")
+        with self._connection(write=True) as conn:
+            now = self.clock()
+            row = self._row(conn, incident_id)
+            if row["state"] not in ("DETECTED", "ANALYSIS_FAILED", "AWAITING_HUMAN_APPROVAL"):
+                raise LifecycleError("Escalation is not allowed during active analysis or after escalation.")
+            conn.execute("UPDATE incidents SET state='ESCALATED',updated_at=? WHERE incident_id=?",
+                         (now, incident_id))
+            self._history(conn, incident_id, row["state"], "ESCALATED", now,
+                          {"event": "escalated", "reason": reason})

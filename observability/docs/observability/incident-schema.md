@@ -1,6 +1,6 @@
 # Incident Schema (version 1.0)
 
-The AUTOTOPS Watcher writes one JSON file per incident to the configured output directory. The authoritative contract is `ai_work/schemas/incident.json`; incidents are validated against it before being written. The AI pipeline consumes the same contract without needing to know how Prometheus, Loki, or Kubernetes work.
+The AUTOTOPS Watcher persists one immutable detection snapshot per incident in SQLite and exports one JSON file per incident to the configured output directory. The authoritative contract is `ai_work/schemas/incident.json`; incidents are validated against it before being written. The AI pipeline consumes the same contract without needing to know how Prometheus, Loki, or Kubernetes work.
 
 | Field | Type | Description |
 |---|---|---|
@@ -26,3 +26,5 @@ unavailable or truncated supporting data. HTTP incidents have a `pods` array
 and `observed_pod_count` inside `evidence.pod_status`. Files are published
 atomically. Missing supplementary evidence is not fabricated or treated as
 recovery.
+
+The database maintains a separate lifecycle state (DETECTED through AWAITING_HUMAN_APPROVAL or ESCALATED). The original incident snapshot remains OPEN and unchanged for backward compatibility. A cleared detection signal is not evidence of actual recovery.

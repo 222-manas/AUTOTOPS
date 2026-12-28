@@ -28,6 +28,7 @@ class Settings:
     cooldown: float = 300
     min_errors: float = 5
     error_ratio: float = 0.10
+    db_path: Path | None = None
 
     def __post_init__(self):
         if not self.targets or len(set(self.targets)) != len(self.targets):
@@ -60,4 +61,5 @@ class Settings:
             cooldown=float(env.get("COOLDOWN", "300")),
             min_errors=float(env.get("ERRORS_5XX_MIN_COUNT", "5")),
             error_ratio=float(env.get("ERRORS_5XX_RATIO", "0.10")),
+            db_path=Path(env["AUTOTOPS_DB_PATH"]) if "AUTOTOPS_DB_PATH" in env else None,
         )

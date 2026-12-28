@@ -1,28 +1,36 @@
 """Monitor explicitly configured workloads; never change cluster state."""
 import logging
+import sys
 import time
+from pathlib import Path
 
 if __package__:
     from . import rules
     from .collectors import k8s
-    from .incident import create_incident, next_incident_id, write_incident
+    from .incident import create_incident, next_incident_id
     from .settings import Settings
 else:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
     import rules
     from collectors import k8s
-    from incident import create_incident, next_incident_id, write_incident
+    from incident import create_incident, next_incident_id
     from settings import Settings
+
+from ai_work.ai_pipeline.incident_exports import flush_exports
+from ai_work.ai_pipeline.incident_store import IncidentStore, SignalKey
 
 LOG = logging.getLogger("autotops.watcher")
 
 
 class Watcher:
-    def __init__(self, settings, *, collector=k8s, clock=time.monotonic):
+    def __init__(self, settings, *, collector=k8s, clock=time.time, store=None):
         self.settings = settings
         self.collector = collector
         self.clock = clock
-        self.reported = {}
-        self.oom_seen = {}
+        self.store = store if store is not None else IncidentStore(
+            settings.db_path or settings.out_dir / "autotops.sqlite3",
+            clock=lambda: self.clock(),
+        )
 
     def _collect(self, target, status, container, *, prefer_previous=False):
         """Keep detection evidence even if supplementary sources are unavailable."""
@@ -42,50 +50,46 @@ class Watcher:
             evidence["collection_errors"].append(f"logs:{type(exc).__name__}")
         return evidence
 
-    def _publish(self, target, kind, severity, evidence):
+    def _publish(self, target, key, severity, evidence, *, marker=None):
         incident = create_incident(
-            next_incident_id(), target.service, target.namespace, kind, severity, evidence,
+            next_incident_id(), target.service, target.namespace, key.failure_type, severity, evidence,
         )
-        path = write_incident(self.settings.out_dir, incident)
-        LOG.info("Incident %s %s %s/%s -> %s", incident["incident_id"], kind,
-                 target.namespace, target.service, path.name)
-
-    def _ready(self, key):
-        last = self.reported.get(key)
-        return last is None or self.clock() - last >= self.settings.cooldown
+        if not self.store.record_detection(incident, key, marker=marker, cooldown=self.settings.cooldown):
+            return False
+        LOG.info("Incident %s %s %s/%s persisted", incident["incident_id"], key.failure_type,
+                 target.namespace, target.service)
+        return True
 
     def _pod_signals(self, target, status):
         emitted = 0
         for container in status["containers"]:
             name = container["name"]
-            identity = (target, status["uid"], name)
-            crash_key = (*identity, "CrashLoopBackOff")
+            crash_key = SignalKey(target.namespace, target.service, "CrashLoopBackOff", status["uid"], name)
             if rules.check_crashloop({"containers": [container]}):
-                if self._ready(crash_key):
+                if self.store.signal_due(crash_key, cooldown=self.settings.cooldown):
                     evidence = self._collect(target, status, name, prefer_previous=True)
                     evidence.update(pod_status=status, metrics={"restart_count": container["restart_count"]},
                                     affected_container=name)
-                    self._publish(target, "CrashLoopBackOff", "HIGH", evidence)
-                    self.reported[crash_key] = self.clock()
-                    emitted += 1
+                    emitted += self._publish(target, crash_key, "HIGH", evidence)
             else:
-                self.reported.pop(crash_key, None)
+                self.store.clear_signal(crash_key)
 
             marker = rules.oom_event(container)
-            if marker is not None and self.oom_seen.get(identity) != marker:
+            oom_key = SignalKey(target.namespace, target.service, "OOMKilled", status["uid"], name)
+            if marker is not None and self.store.signal_due(
+                oom_key, marker=marker, cooldown=self.settings.cooldown,
+            ):
                 evidence = self._collect(
                     target, status, name,
                     prefer_previous=container.get("terminated_reason") != "OOMKilled",
                 )
                 evidence.update(pod_status=status, metrics={"restart_count": container["restart_count"]},
                                 affected_container=name)
-                self._publish(target, "OOMKilled", "HIGH", evidence)
-                self.oom_seen[identity] = marker
-                emitted += 1
+                emitted += self._publish(target, oom_key, "HIGH", evidence, marker=marker)
         return emitted
 
     def _http_signal(self, target, statuses, pod_collection_failed):
-        key = (target, "HighHTTP5xxRate")
+        key = SignalKey(target.namespace, target.service, "HighHTTP5xxRate")
         severity, metrics = rules.check_5xx(
             target.namespace, target.service, min_errors=self.settings.min_errors,
             error_ratio=self.settings.error_ratio,
@@ -94,9 +98,9 @@ class Watcher:
             LOG.warning("Missing HTTP telemetry for %s/%s", target.namespace, target.service)
             return 0  # Unknown is not recovery; preserve the existing cooldown.
         if severity is None:
-            self.reported.pop(key, None)
+            self.store.clear_signal(key)
             return 0
-        if not self._ready(key):
+        if not self.store.signal_due(key, cooldown=self.settings.cooldown):
             return 0
 
         evidence = {
@@ -120,11 +124,10 @@ class Watcher:
         if len(evidence["logs"]) > 60:
             evidence["logs"] = evidence["logs"][:60]
             evidence["collection_errors"].append("logs_truncated")
-        self._publish(target, "HighHTTP5xxRate", severity, evidence)
-        self.reported[key] = self.clock()
-        return 1
+        return int(self._publish(target, key, severity, evidence))
 
     def run_once(self):
+        flush_exports(self.store, self.settings.out_dir)
         emitted = 0
         for target in self.settings.targets:
             statuses = []
@@ -137,11 +140,8 @@ class Watcher:
                             type(exc).__name__)
             else:
                 live_uids = {str(pod.metadata.uid) for pod in pods}
-                # Bound in-memory state to currently monitored pod UIDs. Never prune on list failure.
-                for cache in (self.reported, self.oom_seen):
-                    for key in list(cache):
-                        if len(key) >= 3 and key[0] == target and key[1] not in live_uids:
-                            del cache[key]
+                # Only prune signals after a successful pod list, not on telemetry failure.
+                self.store.prune_pods(target.namespace, target.service, live_uids)
                 for pod in pods:
                     try:
                         status = self.collector.pod_status(pod)
@@ -157,6 +157,7 @@ class Watcher:
             except Exception as exc:
                 LOG.warning("HTTP check failed for %s/%s (%s)", target.namespace,
                             target.service, type(exc).__name__)
+        flush_exports(self.store, self.settings.out_dir)
         return emitted
 
 
@@ -167,7 +168,10 @@ def main():
     settings.out_dir.mkdir(parents=True, exist_ok=True)
     LOG.info("Watcher started for %d target(s), interval=%ss", len(settings.targets), settings.interval)
     while True:
-        watcher.run_once()
+        try:
+            watcher.run_once()
+        except Exception as exc:
+            LOG.error("Watcher cycle failed (%s); will retry", type(exc).__name__)
         time.sleep(settings.interval)
 
 

@@ -108,7 +108,7 @@ def test_new_pod_uid_does_not_inherit_old_dedup_state(tmp_path, monkeypatch):
     assert watcher.run_once() == 1
     workloads[key] = [pod("new", waiting="CrashLoopBackOff")]
     assert watcher.run_once() == 1
-    assert len(watcher.reported) == 1
+    assert watcher.store.signal_count() == 1
 
 
 def test_collector_failure_does_not_hide_other_service(tmp_path, monkeypatch):
@@ -291,3 +291,60 @@ def test_previous_logs_are_container_specific(monkeypatch):
     assert args == ("pod-a", "default")
     assert kwargs["container"] == "sidecar"
     assert kwargs["previous"] is True
+
+
+def test_watcher_restart_preserves_dedup_and_durable_incident(tmp_path, monkeypatch):
+    key = ("default", "demo-api")
+    workloads = {key: [pod("a", waiting="CrashLoopBackOff")]}
+    first = make_watcher(tmp_path, workloads, monkeypatch)
+    assert first.run_once() == 1
+    second = make_watcher(tmp_path, workloads, monkeypatch)
+    assert second.run_once() == 0
+    assert len(second.store.list()) == 1
+    incident_id = second.store.list()[0]["incident_id"]
+    assert second.store.get(incident_id)["incident"] == read_incidents(tmp_path)[0]
+    workloads[key] = [pod("a")]
+    assert second.run_once() == 0
+    third = make_watcher(tmp_path, workloads, monkeypatch)
+    workloads[key] = [pod("a", waiting="CrashLoopBackOff")]
+    assert third.run_once() == 1
+    assert len(third.store.list()) == 2
+
+
+def test_watcher_restart_preserves_oom_marker(tmp_path, monkeypatch):
+    key = ("default", "demo-api")
+    workloads = {key: [pod("a", current_oom="2026-12-28T10:00:00Z")]}
+    assert make_watcher(tmp_path, workloads, monkeypatch).run_once() == 1
+    workloads[key] = [pod("a", restart=1, last_oom="2026-12-28T10:00:00Z")]
+    assert make_watcher(tmp_path, workloads, monkeypatch).run_once() == 0
+    workloads[key] = [pod("a", restart=2, last_oom="2026-12-28T11:00:00Z")]
+    assert make_watcher(tmp_path, workloads, monkeypatch).run_once() == 1
+
+
+def test_watcher_persistent_http_signal_survives_restart_and_unknown_data(tmp_path, monkeypatch):
+    key = ("default", "demo-api")
+    workloads = {key: [pod("a")]}
+    first = make_watcher(tmp_path, workloads, monkeypatch)
+    monkeypatch.setattr(rules.prom, "query", Mock(side_effect=[10, 50]))
+    assert first.run_once() == 1
+    second = make_watcher(tmp_path, workloads, monkeypatch)
+    monkeypatch.setattr(rules.prom, "query", Mock(side_effect=[None, None, 10, 50]))
+    assert second.run_once() == 0
+    assert second.run_once() == 0
+    assert len(second.store.list()) == 1
+
+
+def test_watcher_publishes_durable_incident_when_export_fails(tmp_path, monkeypatch):
+    from ai_work.ai_pipeline import incident_exports
+    workloads = {("default", "demo-api"): [pod("a", oom=True)]}
+    first = make_watcher(tmp_path, workloads, monkeypatch)
+    original = incident_exports.write_incident
+    monkeypatch.setattr(incident_exports, "write_incident", Mock(side_effect=OSError("disk full")))
+    assert first.run_once() == 1
+    assert read_incidents(tmp_path) == []
+    assert len(first.store.pending_exports()) == 1
+    monkeypatch.setattr(incident_exports, "write_incident", original)
+    restarted = make_watcher(tmp_path, workloads, monkeypatch)
+    assert restarted.run_once() == 0
+    assert len(read_incidents(tmp_path)) == 1
+    assert restarted.store.pending_exports() == []

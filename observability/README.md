@@ -2,7 +2,8 @@
 
 The read-only Watcher polls explicitly configured workloads within one Kubernetes
 cluster. It checks every selected pod and container (including init containers)
-and produces schema-validated incidents for the existing AI pipeline.
+and commits schema-validated incidents to a local SQLite store. JSON snapshots
+are then exported for the existing AI pipeline.
 
 ## Run locally (PowerShell, repository root)
 
@@ -30,6 +31,7 @@ The legacy script entry point, `python observability/watcher/main.py`, also work
 | SERVICE | demo-api | Value of workload's `app` pod label and Prometheus `service` label |
 | PROM_URL | http://localhost:9090 | Prometheus API |
 | INCIDENT_DIR | ~/autotops/incidents | Private JSON output directory |
+| AUTOTOPS_DB_PATH | INCIDENT_DIR/autotops.sqlite3 | Durable incident database (keep private) |
 | INTERVAL | 10 | Seconds between polling passes (plus collection time) |
 | COOLDOWN | 300 | Seconds between repeat crash/HTTP incidents while the condition persists |
 | ERRORS_5XX_MIN_COUNT | 5 | Minimum HTTP 5xx count in the one-minute window |
@@ -56,15 +58,23 @@ python -m pytest observability/watcher/tests -v
   treated as proof of OOM.
 - Missing telemetry does not establish recovery. A failed collector does not
   suppress the other signal or other monitored targets.
-- Incident files have UUID-based IDs and are atomically published after schema
-  validation. Failed writes are retried on later polls.
+- Incident IDs are UUID-based. Detection snapshots and suppression markers are
+  committed together in SQLite before export. JSON publication is atomic and a
+  failed export remains durably queued for retry; an identical existing file
+  can be acknowledged safely after restart.
 - HTTP incidents are service-wide, with sampled pod evidence (at most 20 pod
   snapshots and bounded logs/events). The Watcher does not infer which pod
   specifically caused a service-wide error-rate spike.
-- Deduplication state is in memory in this increment and is lost on restart.
-  Persistent lifecycle/deduplication, automatic discovery, multi-cluster support,
-  log redaction, and actual remediation are future milestones. Use one Watcher
-  instance for now; it never changes Kubernetes resources.
+- Deduplication and OOM termination markers survive process restarts on the
+  same database. A confirmed clear or successful pod deletion observation
+  resets/prunes the corresponding signal, without claiming incident recovery.
+  Cooldowns use wall-clock timestamps; keep the host clock synchronized.
+- Use one Watcher instance per single-cluster database for consistent observations.
+  Automatic discovery, multi-cluster support, log redaction, automatic incident
+  analysis, and actual remediation remain future milestones.
+  Keep the database and JSON directory on persistent, private local storage.
 
 See [metrics](docs/observability/metrics.md) and
 [incident contract](docs/observability/incident-schema.md).
+
+See [persistent incident lifecycle and CLI](../ai_work/ai_pipeline/INCIDENT_STORE.md) for inspection, import and manual analysis.
