@@ -14,13 +14,29 @@ The demo app exposes `/metrics`; Prometheus scrapes it using `observability/prom
 | OOM kills | Kubernetes | `kube_pod_container_status_last_terminated_reason{reason="OOMKilled"}` | Memory kills |
 
 ## Logs
-Promtail sends container logs to Loki. In Grafana Explore, query `{app="demo-api"}`.
+The Watcher collects bounded container logs directly through the Kubernetes API. Loki/centralized logging remains a deployment and integration milestone.
 
 ## Watcher rules
+
 | Failure type | Rule |
 |---|---|
-| CrashLoopBackOff | A container waiting reason is `CrashLoopBackOff` |
-| OOMKilled | Last termination reason is `OOMKilled` or exit code 137 |
-| HighHTTP5xxRate | More than 5 new HTTP 5xx responses in the last minute |
+| CrashLoopBackOff | Specific container waiting reason is `CrashLoopBackOff` |
+| OOMKilled | Current or previous termination reason is explicitly `OOMKilled`; exit 137 alone is not proof |
+| HighHTTP5xxRate | At least 5 new HTTP 5xx responses AND at least 10% of all requests in the one-minute window by default |
 
-The threshold is `ERRORS_5XX_THRESHOLD` in `observability/watcher/rules.py`. Duplicate incidents are suppressed during the cooldown (default 300 seconds).
+HTTP queries are scoped to configured namespace and service labels. For example:
+
+```promql
+sum(increase(http_requests_total{namespace="default",service="demo-api",status=~"5.."}[1m]))
+or
+(0 * sum(increase(http_requests_total{namespace="default",service="demo-api"}[1m])))
+```
+
+The denominator is the corresponding scoped total request count. Zero is only
+inferred for a missing error series when the total metric exists. Missing,
+non-finite or inconsistent samples are treated as unknown.
+
+Thresholds are configurable with `ERRORS_5XX_MIN_COUNT` and `ERRORS_5XX_RATIO`.
+The other PromQL queries above are examples for manual inspection, not yet
+additional automatic rules. The Watcher uses pod state, direct logs/events,
+and HTTP metrics for its three supported incident categories.

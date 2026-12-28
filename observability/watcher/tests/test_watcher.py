@@ -1,13 +1,8 @@
-import sys
-import pathlib
-
-sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1]))
-
 import pytest
 from jsonschema import ValidationError
 
-import rules
-from incident import create_incident
+from observability.watcher import rules
+from observability.watcher.incident import create_incident
 
 
 def pod(waiting=None, last_reason=None, exit_code=None, restarts=0):
@@ -40,8 +35,8 @@ def test_oom_detected_by_reason():
     assert rules.check_oom(pod(last_reason="OOMKilled", exit_code=137)) == "HIGH"
 
 
-def test_oom_detected_by_exit_code():
-    assert rules.check_oom(pod(last_reason=None, exit_code=137)) == "HIGH"
+def test_exit_code_137_alone_does_not_confirm_oom():
+    assert rules.check_oom(pod(last_reason=None, exit_code=137)) is None
 
 
 def test_oom_not_detected_for_normal_crash():
@@ -49,7 +44,7 @@ def test_oom_not_detected_for_normal_crash():
 
 
 def test_5xx_detected(monkeypatch):
-    values = iter([40.0, 2.0])
+    values = iter([40.0, 100.0])
     monkeypatch.setattr(rules.prom, "query", lambda q: next(values))
     sev, metrics = rules.check_5xx()
     assert sev == "HIGH"
@@ -57,7 +52,7 @@ def test_5xx_detected(monkeypatch):
 
 
 def test_5xx_not_detected_below_threshold(monkeypatch):
-    values = iter([2.0, 1.0])
+    values = iter([2.0, 100.0])
     monkeypatch.setattr(rules.prom, "query", lambda q: next(values))
     sev, _ = rules.check_5xx()
     assert sev is None
@@ -72,7 +67,7 @@ def test_5xx_not_detected_when_no_data(monkeypatch):
 def test_incident_matches_schema():
     inc = create_incident("INC-001", "demo-api", "default", "OOMKilled", "HIGH", EMPTY_EVIDENCE)
     assert inc["status"] == "OPEN"
-    assert inc["source"]["watcher"] == "watcher-v0"
+    assert inc["source"]["watcher"] == "watcher-v1"
     assert inc["incident_id"] == "INC-001"
 
 

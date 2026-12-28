@@ -4,7 +4,7 @@ The AUTOTOPS Watcher writes one JSON file per incident to the configured output 
 
 | Field | Type | Description |
 |---|---|---|
-| `incident_id` | string | Unique identifier, e.g. `INC-001` |
+| `incident_id` | string | Unique identifier, new incidents use `INC-<uuid hex>` (older IDs remain valid) |
 | `service` | string | Affected service |
 | `namespace` | string | Kubernetes namespace |
 | `failure_type` | enum | `CrashLoopBackOff`, `HighHTTP5xxRate`, or `OOMKilled` |
@@ -12,9 +12,17 @@ The AUTOTOPS Watcher writes one JSON file per incident to the configured output 
 | `detected_at` | string | UTC ISO 8601 timestamp |
 | `status` | enum | `OPEN` or `RESOLVED` |
 | `source.watcher` | string | Watcher version |
-| `evidence.pod_status` | object | Pod phase and container state |
+| `evidence.pod_status` | object | Individual pod phase/UID/container state or bounded service-level pod snapshots |
 | `evidence.kubernetes_events` | array | Recent Kubernetes events |
 | `evidence.metrics` | object | Triggering metric values |
 | `evidence.logs` | array | Recent application log lines |
 
 Samples are in `ai_work/examples/`; the consumer is `ai_work/ai_pipeline/incident_loader.py`. Coordinate contract changes with all consumers and update tests and documentation together.
+
+
+Watcher v1 keeps the same version 1.0 schema; additive evidence fields include
+`affected_container` for container incidents and `collection_errors` for
+unavailable or truncated supporting data. HTTP incidents have a `pods` array
+and `observed_pod_count` inside `evidence.pod_status`. Files are published
+atomically. Missing supplementary evidence is not fabricated or treated as
+recovery.

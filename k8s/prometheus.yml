@@ -10,3 +10,6 @@ scrape_configs:
     metrics_path: /metrics
     static_configs:
       - targets: ["demo-api.default.svc.cluster.local:5000"]
+        labels:
+          namespace: default
+          service: demo-api

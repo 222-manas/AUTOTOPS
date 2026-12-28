@@ -74,8 +74,19 @@ Configure Kubernetes credentials and ensure Prometheus is reachable first.
 
 ```powershell
 $env:INCIDENT_DIR = "$HOME\autotops\incidents"
-python .\observability\watcher\main.py
+python -m observability.watcher.main
 ```
+
+The upgraded Watcher supports multiple explicitly configured workloads:
+```powershell
+$env:WATCH_TARGETS = '[{"namespace":"default","service":"demo-api"},{"namespace":"testing","service":"worker"}]'
+python -m observability.watcher.main
+```
+
+Each target selects pods by its `app` label and reads HTTP metrics scoped by
+`namespace` and `service`. See [Watcher configuration and limitations](observability/README.md).
+This is read-only detection; it does not execute fixes or automatically establish
+recovery. Keep incident files private.
 
 ## Demo deployment
 
@@ -98,12 +109,13 @@ The AI pipeline validates diagnoses and prepares approval-gated remediation hand
 ## Validation Results
 
 ### Automated Tests
+- Watcher V1 increment: local non-Ollama regression suite **85 passed** (45 watcher tests + 40 AI pipeline tests). Kubernetes and Prometheus calls were mocked; no live-cluster validation was performed for this increment.
 - Previously recorded watcher and AI pipeline validation: **22 passed**.
 - AI pipeline test suite, including lifecycle integration coverage: **33 passed**.
 - Lifecycle integration test: `ai_work/ai_pipeline/tests/test_lifecycle_integration.py`.
 - GitHub Actions: the previously recorded run on `main` passed. Recheck CI after pushing the latest commits.
 
-### Local End-to-End Verification
+### Previously recorded local End-to-End Verification
 - Kubernetes demo API health endpoint returned `healthy`.
 - Prometheus and demo API scrape targets reported `UP`.
 - Prometheus recorded HTTP 500 metrics from the demo API.
