@@ -1,15 +1,15 @@
-# V1 Part 2 — Durable incident storage and lifecycle
+# V1 Parts 2–3 — Durable incident storage and lifecycle
 
 This increment adds a local SQLite database using Python's standard library.
 It does not introduce a server database, web API, approved actions, a real
-executor, or an automatic diagnosis worker. The existing JSON runner remains
-available; the store CLI is a manual, persistent version of the diagnosis path.
+executor, or authenticated approvals. The existing JSON runner and manual store
+CLI remain available. Part 3 adds the separate [automatic background worker](ANALYSIS_WORKER.md).
 
 ## Source of truth
 
 | Table | Purpose |
 |---|---|
-| incidents | Immutable detection snapshot, current lifecycle state, analysis result, lease and export metadata |
+| incidents | Immutable detection snapshot, current lifecycle state, analysis result, lease, retry and export metadata |
 | incident_history | Append-only state-transition history (within the application API) |
 | detection_signals | Latest cooldown/termination marker by namespace, service, failure type, pod UID and container |
 
@@ -40,7 +40,9 @@ stateDiagram-v2
     DETECTED --> ANALYZING: claim
     ANALYZING --> ANALYZING: reclaim expired lease
     ANALYZING --> ANALYSIS_FAILED: failure
-    ANALYSIS_FAILED --> ANALYZING: explicit retry
+    ANALYSIS_FAILED --> ANALYZING: due automatic or explicit retry
+    ANALYZING --> ESCALATED: automatic attempts exhausted
+    ANALYSIS_FAILED --> ESCALATED: automatic attempts exhausted
     ANALYZING --> AWAITING_HUMAN_APPROVAL: validated result
     DETECTED --> ESCALATED: local operator
     ANALYSIS_FAILED --> ESCALATED: local operator
@@ -51,7 +53,8 @@ A claim contains an opaque token and an expiration time (300 seconds by default)
 Active claims exclude concurrent workers; a new claim after expiry invalidates the
 previous token. A reclaimed claim can rerun diagnosis; it cannot reuse a stale
 result. The lease is based on wall-clock time and has no heartbeat in this
-increment. Choose a duration that exceeds the bounded diagnosis request.
+increment. The automatic worker enforces a subprocess deadline shorter than the lease.
+Expired claims are recorded as failures and automatically retried or escalated.
 Attempts and transitions survive process exit.
 
 Analysis completion validates the existing diagnosis and remediation proposal
@@ -86,7 +89,9 @@ python -m ai_work.ai_pipeline.manage_incidents export-pending
 
 Replace the example ID with an actual ID. The optional `--diagnoser ollama`
 uses the existing local model integration; if analysis fails it is recorded as
-ANALYSIS_FAILED and can be retried using the same command. To require manual
+ANALYSIS_FAILED and can be retried using the same command. An active automatic
+worker also picks up eligible failures according to its policy. Manual claims
+may bypass scheduled delay; they still cannot reclaim an active or terminal incident. To require manual
 investigation without execution, use `escalate ID --reason manual-review`.
 The CLI only exposes local operator operations and is not authenticated.
 The `show` command reveals potentially sensitive stored logs; do not publish
@@ -139,7 +144,7 @@ after migration. Subsequent detections use durable deduplication.
 - Signal health clearing only resets alert cooldown; it **does not** resolve any
   incident. No destructive actions or live recovery verification occur here.
 - Data retention, PostgreSQL migration, multi-tenant access, distributed
-  processing, authenticated approvals and automated diagnosis are later work.
+  processing, authenticated approvals and real remediation are later work.
 
 ## Verification
 

@@ -24,7 +24,7 @@ DIAGNOSIS_SCHEMA = json.loads((SCHEMAS / "diagnosis.json").read_text(encoding="u
 PROPOSAL_SCHEMA = json.loads((SCHEMAS / "remediation.json").read_text(encoding="utf-8"))
 
 STATES = ("DETECTED", "ANALYZING", "ANALYSIS_FAILED", "AWAITING_HUMAN_APPROVAL", "ESCALATED")
-VERSION = 1
+VERSION = 2
 APPLICATION_ID = 0x41544F50  # "ATOP"
 LOG = logging.getLogger("autotops.incident_store")
 
@@ -90,6 +90,24 @@ class AnalysisClaim:
     expires_at: float
 
 
+@dataclass(frozen=True)
+class RetryPolicy:
+    """Automatic analysis limits; the attempt count includes abandoned leases."""
+    max_attempts: int = 3
+    base_backoff: float = 5
+    max_backoff: float = 60
+
+    def __post_init__(self):
+        if type(self.max_attempts) is not int or not 1 <= self.max_attempts <= 100:
+            raise ValueError("Maximum attempts must be an integer between 1 and 100.")
+        if (not math.isfinite(self.base_backoff) or not math.isfinite(self.max_backoff)
+                or not 0 < self.base_backoff <= self.max_backoff <= 86400):
+            raise ValueError("Backoff must be positive, finite and capped at one day.")
+
+    def delay(self, attempts):
+        return min(self.max_backoff, self.base_backoff * 2 ** max(0, attempts - 1))
+
+
 class IncidentStore:
     def __init__(self, path, *, clock=time.time):
         self.path = Path(path)
@@ -128,6 +146,9 @@ class IncidentStore:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             app_id = conn.execute("PRAGMA application_id").fetchone()[0]
             if version == VERSION and app_id == APPLICATION_ID:
+                return
+            if version == 1 and app_id == APPLICATION_ID:
+                self._migrate_v2(conn)
                 return
             if version != 0 or app_id != 0:
                 raise RuntimeError("Not a supported AutoTops incident database.")
@@ -187,7 +208,7 @@ class IncidentStore:
             conn.execute("CREATE INDEX incident_export_queue ON incidents(exported_at,created_at)")
             conn.execute("CREATE INDEX incident_history_lookup ON incident_history(incident_id,sequence)")
             conn.execute(f"PRAGMA application_id={APPLICATION_ID}")
-            conn.execute(f"PRAGMA user_version={VERSION}")
+            self._migrate_v2(conn)
         # If another process opened the just-initialized database, WAL setup can
         # briefly be busy. SQLite rollback-journal transactions remain durable.
         try:
@@ -195,6 +216,14 @@ class IncidentStore:
                 conn.execute("PRAGMA journal_mode=WAL")
         except sqlite3.OperationalError:
             LOG.warning("Could not enable WAL; database remains transactional.")
+
+    @staticmethod
+    def _migrate_v2(conn):
+        # Both schema changes and the version marker commit atomically.
+        conn.execute("ALTER TABLE incidents ADD COLUMN next_attempt_at REAL")
+        conn.execute("ALTER TABLE incidents ADD COLUMN last_analysis_error TEXT")
+        conn.execute("CREATE INDEX incident_analysis_retry ON incidents(state,next_attempt_at)")
+        conn.execute(f"PRAGMA user_version={VERSION}")
 
     @staticmethod
     def _history(conn, incident_id, before, after, now, detail):
@@ -322,6 +351,8 @@ class IncidentStore:
             "exported_at": row["exported_at"], "export_attempts": row["export_attempts"],
             "last_export_error": row["last_export_error"], "attempts": row["attempts"],
             "lease_expires_at": row["lease_expires_at"],
+            "next_attempt_at": row["next_attempt_at"],
+            "last_analysis_error": row["last_analysis_error"],
         }
 
     def get(self, incident_id):
@@ -337,7 +368,7 @@ class IncidentStore:
             rows = conn.execute("""
                 SELECT incident_id,namespace,service,failure_type,severity,state,
                        created_at,updated_at,exported_at,export_attempts,last_export_error,
-                       attempts,lease_expires_at
+                       attempts,lease_expires_at,next_attempt_at,last_analysis_error
                 FROM incidents WHERE (? IS NULL OR state=?)
                 ORDER BY created_at,incident_id LIMIT ?
             """, (state, state, limit)).fetchall()
@@ -391,16 +422,55 @@ class IncidentStore:
                     raise LifecycleError("Analysis already claimed.")
             elif before not in ("DETECTED", "ANALYSIS_FAILED"):
                 raise LifecycleError(f"Cannot claim analysis from {before}.")
-            token = uuid.uuid4().hex
-            expiry = now + lease_seconds
-            conn.execute("""
-                UPDATE incidents SET state='ANALYZING',updated_at=?,attempts=attempts+1,
-                    lease_token=?,lease_expires_at=? WHERE incident_id=?
-            """, (now, token, expiry, incident_id))
-            self._history(conn, incident_id, before, "ANALYZING", now,
-                          {"event": "lease_reclaimed" if before == "ANALYZING" else "analysis_claimed",
-                           "attempt": row["attempts"] + 1})
-            return AnalysisClaim(json.loads(row["payload"]), token, expiry)
+            # Explicit operator retries may bypass automatic scheduling.
+            return self._claim(conn, row, now, lease_seconds)
+
+    def _claim(self, conn, row, now, lease_seconds):
+        token = uuid.uuid4().hex
+        expiry = now + lease_seconds
+        incident_id = row["incident_id"]
+        before = row["state"]
+        conn.execute("""
+            UPDATE incidents SET state='ANALYZING',updated_at=?,attempts=attempts+1,
+                lease_token=?,lease_expires_at=?,next_attempt_at=NULL WHERE incident_id=?
+        """, (now, token, expiry, incident_id))
+        self._history(conn, incident_id, before, "ANALYZING", now,
+                      {"event": "lease_reclaimed" if before == "ANALYZING" else "analysis_claimed",
+                       "attempt": row["attempts"] + 1})
+        return AnalysisClaim(json.loads(row["payload"]), token, expiry)
+
+    def claim_next_analysis(self, *, lease_seconds=300, policy=RetryPolicy()):
+        """Recover abandoned jobs and claim one due incident in a single transaction.
+
+        No network or AI work happens while the database write lock is held.
+        """
+        if not math.isfinite(lease_seconds) or lease_seconds <= 0:
+            raise ValueError("Lease must be finite and positive.")
+        with self._connection(write=True) as conn:
+            now = self.clock()
+            # Process a bounded number per poll, keeping writer transactions short.
+            abandoned = conn.execute("""
+                SELECT * FROM incidents WHERE state='ANALYZING' AND lease_expires_at<=?
+                ORDER BY lease_expires_at,incident_id LIMIT 100
+            """, (now,)).fetchall()
+            for row in abandoned:
+                self._record_failure(conn, row, now, "LeaseExpired", policy,
+                                     retry_from=row["lease_expires_at"])
+            # Includes legacy/manual failures and changes to the configured limit.
+            exhausted = conn.execute("""
+                SELECT * FROM incidents WHERE state='ANALYSIS_FAILED' AND attempts>=?
+                ORDER BY created_at,incident_id LIMIT 100
+            """, (policy.max_attempts,)).fetchall()
+            for row in exhausted:
+                self._record_failure(conn, row, now,
+                                     row["last_analysis_error"] or "AttemptsExhausted", policy)
+            row = conn.execute("""
+                SELECT * FROM incidents
+                WHERE state IN ('DETECTED','ANALYSIS_FAILED') AND attempts<?
+                    AND (next_attempt_at IS NULL OR next_attempt_at<=?)
+                ORDER BY COALESCE(next_attempt_at,created_at),created_at,incident_id LIMIT 1
+            """, (policy.max_attempts, now)).fetchone()
+            return self._claim(conn, row, now, lease_seconds) if row is not None else None
 
     def _active_claim(self, conn, incident_id, token, now):
         row = self._row(conn, incident_id)
@@ -409,8 +479,10 @@ class IncidentStore:
             raise LifecycleError("Analysis lease is stale or invalid.")
         return row
 
-    def finish_analysis(self, incident_id, token, result):
+    def finish_analysis(self, incident_id, token, result, *, diagnoser=None):
         """Persist a schema-valid, unapproved proposal against exactly the stored evidence."""
+        if diagnoser not in (None, "mock", "ollama"):
+            raise ValueError("Unsupported diagnoser provenance.")
         required = {"incident_id", "incident", "status", "diagnosis", "proposal", "execution_performed"}
         if (not isinstance(result, dict) or not required.issubset(result)
                 or set(result) - required - {"message"}):
@@ -434,23 +506,35 @@ class IncidentStore:
                 raise ValueError("Analysis does not match persisted evidence or service.")
             conn.execute("""
                 UPDATE incidents SET state='AWAITING_HUMAN_APPROVAL',updated_at=?,analysis_result=?,
-                    lease_token=NULL,lease_expires_at=NULL WHERE incident_id=?
+                    lease_token=NULL,lease_expires_at=NULL,next_attempt_at=NULL,last_analysis_error=NULL
+                    WHERE incident_id=?
             """, (now, serialized, incident_id))
             self._history(conn, incident_id, "ANALYZING", "AWAITING_HUMAN_APPROVAL", now,
-                          {"event": "analysis_completed"})
+                          {"event": "analysis_completed", "diagnoser": diagnoser})
 
-    def fail_analysis(self, incident_id, token, reason):
+    def fail_analysis(self, incident_id, token, reason, *, policy=None):
+        """Record an error; automatic callers atomically schedule or escalate."""
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
             raise ValueError("Failure reason must be a short non-empty operational code.")
         with self._connection(write=True) as conn:
             now = self.clock()
-            self._active_claim(conn, incident_id, token, now)
-            conn.execute("""
-                UPDATE incidents SET state='ANALYSIS_FAILED',updated_at=?,
-                    lease_token=NULL,lease_expires_at=NULL WHERE incident_id=?
-            """, (now, incident_id))
-            self._history(conn, incident_id, "ANALYZING", "ANALYSIS_FAILED", now,
-                          {"event": "analysis_failed", "reason": reason})
+            row = self._active_claim(conn, incident_id, token, now)
+            return self._record_failure(conn, row, now, reason, policy)
+
+    def _record_failure(self, conn, row, now, reason, policy, *, retry_from=None):
+        exhausted = policy is not None and row["attempts"] >= policy.max_attempts
+        state = "ESCALATED" if exhausted else "ANALYSIS_FAILED"
+        due = None
+        if policy is not None and not exhausted:
+            due = (now if retry_from is None else retry_from) + policy.delay(row["attempts"])
+        conn.execute("""
+            UPDATE incidents SET state=?,updated_at=?,lease_token=NULL,lease_expires_at=NULL,
+                next_attempt_at=?,last_analysis_error=? WHERE incident_id=?
+        """, (state, now, due, reason, row["incident_id"]))
+        self._history(conn, row["incident_id"], row["state"], state, now,
+                      {"event": "attempts_exhausted" if exhausted else "analysis_failed",
+                       "reason": reason, "attempt": row["attempts"], "next_attempt_at": due})
+        return state
 
     def escalate(self, incident_id, reason):
         if not isinstance(reason, str) or not reason.strip() or len(reason) > 200:
@@ -460,7 +544,7 @@ class IncidentStore:
             row = self._row(conn, incident_id)
             if row["state"] not in ("DETECTED", "ANALYSIS_FAILED", "AWAITING_HUMAN_APPROVAL"):
                 raise LifecycleError("Escalation is not allowed during active analysis or after escalation.")
-            conn.execute("UPDATE incidents SET state='ESCALATED',updated_at=? WHERE incident_id=?",
+            conn.execute("UPDATE incidents SET state='ESCALATED',updated_at=?,next_attempt_at=NULL WHERE incident_id=?",
                          (now, incident_id))
             self._history(conn, incident_id, row["state"], "ESCALATED", now,
                           {"event": "escalated", "reason": reason})

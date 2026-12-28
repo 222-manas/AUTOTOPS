@@ -348,3 +348,30 @@ def test_watcher_publishes_durable_incident_when_export_fails(tmp_path, monkeypa
     assert restarted.run_once() == 0
     assert len(read_incidents(tmp_path)) == 1
     assert restarted.store.pending_exports() == []
+
+
+def test_automatic_worker_consumes_watcher_database_even_without_json(tmp_path, monkeypatch):
+    from ai_work.ai_pipeline import incident_exports
+    from ai_work.ai_pipeline.analysis_worker import AnalysisWorker
+    from ai_work.ai_pipeline.incident_store import IncidentStore
+
+    monkeypatch.setattr(incident_exports, "write_incident", Mock(side_effect=OSError("disk full")))
+    watcher = make_watcher(tmp_path, {
+        ("default", "demo-api"): [pod("crash", waiting="CrashLoopBackOff")],
+        ("testing", "worker"): [pod("oom", oom=True)],
+    }, monkeypatch)
+    assert watcher.run_once() == 2
+    assert read_incidents(tmp_path) == []
+    # Separate store/connection, real subprocess AI pipeline, no operator import.
+    store = IncidentStore(watcher.store.path)
+    worker = AnalysisWorker(store)
+    assert worker.run_once() == "AWAITING_HUMAN_APPROVAL"
+    assert worker.run_once() == "AWAITING_HUMAN_APPROVAL"
+    assert worker.run_once() is None
+    assert len(store.pending_exports()) == 2
+    for summary in store.list():
+        record = store.get(summary["incident_id"])
+        assert record["attempts"] == 1
+        assert record["analysis_result"]["execution_performed"] is False
+        assert record["analysis_result"]["proposal"]["status"] == "PROPOSED"
+    assert watcher.run_once() == 0

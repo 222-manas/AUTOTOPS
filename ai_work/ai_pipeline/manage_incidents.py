@@ -21,7 +21,7 @@ def analyze(store, incident_id, diagnoser="mock", *, lease_seconds=300):
     claim = store.claim_analysis(incident_id, lease_seconds=lease_seconds)
     try:
         result = process_incident_data(claim.incident, diagnoser)
-        store.finish_analysis(incident_id, claim.token, result)
+        store.finish_analysis(incident_id, claim.token, result, diagnoser=diagnoser)
     except Exception as exc:
         try:
             store.fail_analysis(incident_id, claim.token, type(exc).__name__)

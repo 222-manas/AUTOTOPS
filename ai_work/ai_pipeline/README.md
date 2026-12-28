@@ -9,6 +9,7 @@ This component consumes normalized incident JSON from the observability Watcher 
 - `fixer/` — remediation proposals, approval manager, and execution handoff.
 - `recovery/` — recovery-result validation.
 - `reporter/` — incident report generation.
+- `analysis_worker.py` / `analysis_task.py` — durable automatic background analysis, deadline isolation, bounded retries and restart recovery. See [worker guide](ANALYSIS_WORKER.md).
 - `runner.py` — CLI entry point that processes a Watcher incident into a validated diagnosis and proposed remediation.
 - `tests/` — end-to-end, loader, schema, runner, and pipeline tests.
 

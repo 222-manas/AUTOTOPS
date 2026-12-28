@@ -3,7 +3,8 @@
 The read-only Watcher polls explicitly configured workloads within one Kubernetes
 cluster. It checks every selected pod and container (including init containers)
 and commits schema-validated incidents to a local SQLite store. JSON snapshots
-are then exported for the existing AI pipeline.
+are then exported for compatibility. The separate background AI worker consumes
+committed incidents directly from the shared SQLite database.
 
 ## Run locally (PowerShell, repository root)
 
@@ -70,11 +71,12 @@ python -m pytest observability/watcher/tests -v
   resets/prunes the corresponding signal, without claiming incident recovery.
   Cooldowns use wall-clock timestamps; keep the host clock synchronized.
 - Use one Watcher instance per single-cluster database for consistent observations.
-  Automatic discovery, multi-cluster support, log redaction, automatic incident
-  analysis, and actual remediation remain future milestones.
+  Automatic discovery, multi-cluster support, log redaction, and actual remediation remain future milestones.
   Keep the database and JSON directory on persistent, private local storage.
 
 See [metrics](docs/observability/metrics.md) and
 [incident contract](docs/observability/incident-schema.md).
 
 See [persistent incident lifecycle and CLI](../ai_work/ai_pipeline/INCIDENT_STORE.md) for inspection, import and manual analysis.
+
+See the [automatic analysis worker guide](../ai_work/ai_pipeline/ANALYSIS_WORKER.md) to run the Watcher and AI worker together.
