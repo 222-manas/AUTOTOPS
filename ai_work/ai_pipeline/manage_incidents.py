@@ -1,12 +1,14 @@
 """Local operator CLI for incident storage and supervised analysis.
 
-No network-facing API, authentication, approval or remediation is provided here.
+Local scoped reviewer credentials and approval records; no network API or remediation.
 """
 import argparse
+import getpass
 import json
 import logging
 import os
 import sys
+import warnings
 from pathlib import Path
 
 from jsonschema import ValidationError
@@ -32,6 +34,17 @@ def analyze(store, incident_id, diagnoser="mock", *, lease_seconds=300):
     return store.get(incident_id)
 
 
+def _reviewer_token(args):
+    if args.token_stdin:
+        # Explicit machine-oriented pipe. Never accept the secret as an argument.
+        return sys.stdin.readline(256).rstrip("\r\n")
+    if not sys.stdin.isatty():
+        raise ValueError("Use an interactive token prompt or --token-stdin.")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", getpass.GetPassWarning)
+        return getpass.getpass("Reviewer token: ")
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Inspect and manage the local AutoTops incident store.")
     parser.add_argument("--db", default=str(default_db_path()))
@@ -48,6 +61,28 @@ def main(argv=None):
             cmd.add_argument("--diagnoser", choices=("mock", "ollama"), default="mock")
         if name == "escalate":
             cmd.add_argument("--reason", required=True)
+    cmd = sub.add_parser("reviewer-create", help="Trusted DB owner: provision a scoped reviewer; token printed once.")
+    cmd.add_argument("reviewer_id")
+    cmd.add_argument("--namespace", required=True)
+    cmd.add_argument("--service", required=True)
+    cmd = sub.add_parser("reviewer-revoke", help="Trusted DB owner: revoke reviewer and outstanding approvals.")
+    cmd.add_argument("reviewer_id")
+    cmd.add_argument("--reason", required=True)
+    sub.add_parser("reviewers", help="Trusted DB owner: list reviewer metadata (no tokens).")
+    cmd = sub.add_parser("reviewer-history")
+    cmd.add_argument("reviewer_id")
+    for name in ("review", "approve", "reject"):
+        cmd = sub.add_parser(name, help="Reviewer-authenticated operation scoped to one workload.")
+        cmd.add_argument("incident_id")
+        cmd.add_argument("--reviewer", required=True)
+        cmd.add_argument("--token-stdin", action="store_true", help="Read token from stdin instead of hidden prompt.")
+        if name != "review":
+            cmd.add_argument("--digest", required=True, help="Fingerprint copied from the reviewed snapshot.")
+            cmd.add_argument("--reason", required=True)
+    cmd = sub.add_parser("review-audit", help="Trusted DB owner: inspect review-attempt audit history.")
+    cmd.add_argument("incident_id", nargs="?")
+    cmd.add_argument("--limit", type=int, default=100)
+    sub.add_parser("expire-reviews")
     cmd = sub.add_parser("export-pending")
     cmd.add_argument("--out-dir", default=os.getenv("INCIDENT_DIR", str(Path.home() / "autotops" / "incidents")))
     args = parser.parse_args(argv)
@@ -79,6 +114,27 @@ def main(argv=None):
         elif args.command == "escalate":
             store.escalate(args.incident_id, args.reason)
             result = {"incident_id": args.incident_id, "state": "ESCALATED"}
+        elif args.command == "reviewer-create":
+            token = store.create_reviewer(args.reviewer_id, args.namespace, args.service)
+            result = {"reviewer_id": args.reviewer_id, "namespace": args.namespace, "service": args.service,
+                      "token": token, "notice": "Store securely now; the token cannot be retrieved again."}
+        elif args.command == "reviewer-revoke":
+            store.revoke_reviewer(args.reviewer_id, args.reason)
+            result = {"reviewer_id": args.reviewer_id, "revoked": True}
+        elif args.command == "reviewers":
+            result = store.list_reviewers()
+        elif args.command == "reviewer-history":
+            result = store.reviewer_history(args.reviewer_id)
+        elif args.command == "review-audit":
+            result = store.review_attempts(args.incident_id, limit=args.limit)
+        elif args.command == "expire-reviews":
+            result = {"expired": store.expire_reviews()}
+        elif args.command == "review":
+            result = store.review_for(args.incident_id, reviewer_id=args.reviewer, token=_reviewer_token(args))
+        elif args.command in ("approve", "reject"):
+            decision = "APPROVED" if args.command == "approve" else "REJECTED"
+            result = store.decide_review(args.incident_id, reviewer_id=args.reviewer, token=_reviewer_token(args),
+                                         expected_digest=args.digest, decision=decision, reason=args.reason)
         else:
             result = {"exported": flush_exports(store, args.out_dir),
                       "pending_remains": bool(store.pending_exports(limit=1))}

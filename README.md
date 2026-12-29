@@ -8,8 +8,9 @@ AutoTops combines Kubernetes observability, deterministic incident detection, an
 Demo API -> Prometheus / Kubernetes API -> Observability Watcher
          -> durable SQLite incident -> background AI worker
          -> evidence-linked diagnosis -> deterministic remediation policy
-         -> AWAITING_HUMAN_APPROVAL (current automated boundary)
-         -> human approval / execution / recovery / reporting (future production work)
+         -> AWAITING_HUMAN_APPROVAL -> scoped human review
+         -> APPROVED / REJECTED / APPROVAL_EXPIRED (no infrastructure execution)
+         -> controlled execution / recovery / reporting (future production work)
 ```
 
 ## Repository layout
@@ -67,7 +68,7 @@ ollama pull llama3.2:3b
 python -m ai_work.ai_pipeline.runner .\ai_work\examples\incident-CrashLoopBackOff.json --diagnoser ollama --output .\artifacts\incident-analysis.json
 ```
 
-The runner loads and validates the incident, generates and validates a diagnosis, and creates a remediation proposal. It deliberately stops at `AWAITING_HUMAN_APPROVAL`; it does not approve or execute the proposed change. Review the proposal before using the existing approval and execution-handoff components.
+The runner loads and validates the incident, generates and validates a diagnosis, and creates a remediation proposal. It deliberately stops at `AWAITING_HUMAN_APPROVAL`; it does not approve or execute the proposed change. Use the persistent store and scoped human review flow for authoritative decisions; the old approval/handoff classes are dry-run demonstrations only.
 
 ## Run the Watcher
 
@@ -142,6 +143,18 @@ Schema v3 preserves previous results and escalates pre-policy approval-pending
 records for manual review instead of accepting them as policy-validated.
 See the [remediation policy guide](ai_work/ai_pipeline/REMEDIATION_POLICY.md).
 
+## Persistent scoped human approval (V1 Part 5)
+
+A policy-validated incident opens a one-hour review. A trusted local database
+owner provisions a reviewer for an exact namespace/service; the reviewer uses
+a generated bearer token (stored only as a digest) to inspect and decide the
+exact analysis fingerprint. Approvals expire after at most 15 minutes or the
+original review deadline, whichever comes first. Rejection, expiration,
+revocation and duplicate attempts are recorded; nothing executes.
+See the [human approval guide](ai_work/ai_pipeline/HUMAN_APPROVAL.md) for
+provisioning, secure input, decisions, audit, migration and the trust boundary.
+The current CLI is single-host and does not implement public user accounts.
+
 ## Demo deployment
 
 Review failure-simulation endpoints first; they intentionally disrupt the demo application.
@@ -163,6 +176,7 @@ The AI pipeline validates diagnoses and prepares approval-gated remediation hand
 ## Validation Results
 
 ### Automated Tests
+- V1 Part 5: local offline regression suite **239 passed** (50 Watcher + 189 AI pipeline/storage/worker/policy/approval tests). Includes scoped credentials, persistent approvals/rejections, concurrent decisions, expiry, revocation, digest tampering, CLI subprocesses and v3 upgrade. No live Kubernetes or Ollama service used.
 - V1 Part 4: local offline regression suite **207 passed** (50 Watcher + 157 AI pipeline/storage/worker/policy tests). Includes mocked Ollama HTTP, strict model output validation, proposal tampering, policy gates and upgrade from pre-policy DB. Live Ollama and Kubernetes were not used.
 - V1 Part 3: local non-Ollama regression suite **145 passed** (50 Watcher + 95 AI pipeline/storage/worker tests). Includes automatic Watcher-to-worker integration even when JSON export fails, subprocess deadlines, durable retries, restart recovery and v1 database upgrade. No live Kubernetes or Ollama service was used.
 - V1 Part 2: local non-Ollama regression suite **118 passed** (49 Watcher + 69 AI pipeline/storage tests). The durable Watcher and existing mock analysis path were covered; no live Kubernetes/Ollama validation was performed for this increment.

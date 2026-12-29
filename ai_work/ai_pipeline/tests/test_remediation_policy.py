@@ -244,6 +244,8 @@ def test_v2_upgrade_preserves_legacy_result_but_quarantines_pending_proposal(tmp
     with sqlite3.connect(path) as conn:
         conn.execute("UPDATE incidents SET analysis_result=? WHERE incident_id=?",
                      (json.dumps(old_result), incident["incident_id"]))
+        for table in ("review_attempts", "incident_reviews", "reviewer_history", "reviewers"):
+            conn.execute(f"DROP TABLE {table}")
         conn.execute("PRAGMA user_version=2")
     upgraded = IncidentStore(path, clock=lambda: 200)
     old = upgraded.get(incident["incident_id"])

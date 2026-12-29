@@ -176,7 +176,7 @@ def test_claim_complete_and_persist_analysis(db):
     assert db.get(incident_id)["state"] == "ANALYZING"
     result = process_incident_data(claim.incident)
     db.finish_analysis(incident_id, claim.token, result)
-    reopened = IncidentStore(db.path)
+    reopened = IncidentStore(db.path, clock=lambda: 100)
     record = reopened.get(incident_id)
     assert record["state"] == "AWAITING_HUMAN_APPROVAL"
     assert record["incident"]["status"] == "OPEN"

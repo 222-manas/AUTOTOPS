@@ -91,14 +91,15 @@ completion history. Failed validation follows the existing Part 3 retry budget,
 then ESCALATED. Old lease tokens cannot persist results.
 
 Before upgrading, stop all processes and back up your SQLite database.
-Schema version 3 accepts recognized v1/v2 databases and preserves incident
+The Part 4 schema version 3 accepted recognized v1/v2 databases and preserves incident
 evidence, history, signal cooldowns, attempts, queued jobs and leases.
 Pre-policy AWAITING_HUMAN_APPROVAL records transition to ESCALATED with
 a legacy_proposal_requires_review audit event. Their original analysis output
 is retained unchanged for review, not approved or silently overwritten.
 The row lifecycle state is authoritative even when an old result still contains
 its historical approval-pending status. These records are not automatically
-reanalyzed: investigate them manually. Older versions cannot open the upgraded
+reanalyzed: investigate them manually. Part 5 upgrades to schema v4 and adds review deadlines and decisions; see
+[human approvals](HUMAN_APPROVAL.md). Older versions cannot open the upgraded
 database. No user database is touched by changing code on GitHub.
 
 ## Verification
@@ -110,8 +111,8 @@ and v2 upgrade. Existing worker tests cover the separate subprocess path, and
 Watcher integration verifies that committed incidents reach the policy even
 if JSON export fails.
 
-The current SQLite and CLI design is local/single-host and has no
-authenticated approval or production executor. Existing legacy approval and
+The current SQLite and CLI design is local/single-host. Part 5 supplies
+scoped local reviewer authentication, but no public account service or production executor. Existing legacy approval and
 handoff classes are dry-run demonstration components, not authorization.
 Live model quality/structured output, Kubernetes verification, user access
 controls, log redaction, and production load/security tests remain pending.

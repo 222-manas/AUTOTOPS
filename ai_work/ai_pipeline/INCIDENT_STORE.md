@@ -1,9 +1,10 @@
-# V1 Parts 2–4 — Durable incident storage and lifecycle
+# V1 Parts 2–5 — Durable incident storage and lifecycle
 
 This increment adds a local SQLite database using Python's standard library.
-It does not introduce a server database, web API, approved actions, a real
-executor, or authenticated approvals. The existing JSON runner and manual store
-CLI remain available. Part 3 adds the separate [automatic background worker](ANALYSIS_WORKER.md).
+It does not introduce a server database, web API or real executor. The existing
+JSON runner and manual store CLI remain available. Part 3 adds the separate
+[automatic background worker](ANALYSIS_WORKER.md); Part 5 adds persistent scoped
+[human reviews](HUMAN_APPROVAL.md).
 
 ## Source of truth
 
@@ -12,6 +13,9 @@ CLI remain available. Part 3 adds the separate [automatic background worker](ANA
 | incidents | Immutable detection snapshot, current lifecycle state, analysis result, lease, retry and export metadata |
 | incident_history | Append-only state-transition history (within the application API) |
 | detection_signals | Latest cooldown/termination marker by namespace, service, failure type, pod UID and container |
+| reviewers / reviewer_history | Scoped reviewer credential digests and provisioning/revocation history |
+| incident_reviews | Exact analysis fingerprint, deadlines and immutable single decision |
+| review_attempts | Authorized and denied review operations (no token material) |
 
 New incident insertion, signal suppression, and initial history are one
 transaction. Concurrent detection attempts for the same signal/cooldown
@@ -47,6 +51,11 @@ stateDiagram-v2
     DETECTED --> ESCALATED: local operator
     ANALYSIS_FAILED --> ESCALATED: local operator
     AWAITING_HUMAN_APPROVAL --> ESCALATED: local operator
+    AWAITING_HUMAN_APPROVAL --> APPROVED: authorized review
+    AWAITING_HUMAN_APPROVAL --> REJECTED: authorized review
+    AWAITING_HUMAN_APPROVAL --> APPROVAL_EXPIRED: deadline
+    APPROVED --> APPROVAL_EXPIRED: approval deadline
+    APPROVED --> ESCALATED: reviewer revoked or local operator
 ```
 
 A claim contains an opaque token and an expiration time (300 seconds by default).
@@ -62,10 +71,11 @@ schemas, verifies the IDs, service and immutable incident evidence, recomputes
 the [remediation policy](REMEDIATION_POLICY.md), and only accepts an unexecuted `PROPOSED` result awaiting human approval. An invalid
 result cannot advance the lifecycle. Evidence references confirm that cited values appear in the snapshot; they do
 not prove the LLM reasoning is accurate. Policy version and diagnoser provenance
-are recorded in completion history. Database schema v3 upgrades v1/v2; legacy
-approval-pending records are escalated with their old analysis preserved. No approval, execution, recovery or
-resolution state can be set by this CLI. Authentication, authorization,
-real recovery and post-approval lifecycle transitions are later V1 work.
+are recorded in completion history. Schema v4 upgrades recognized v1/v2/v3
+databases; pre-policy legacy approval-pending records are escalated with their
+old analysis preserved. Part 5 permits authorized APPROVED/REJECTED decisions
+with deadlines, but no execution, recovery or resolution. See
+[scoped human reviews](HUMAN_APPROVAL.md) for authorization and migration.
 Escalation is a local administrative record, not a notification or a fix.
 
 ## Configure and operate (PowerShell)
@@ -95,7 +105,8 @@ ANALYSIS_FAILED and can be retried using the same command. An active automatic
 worker also picks up eligible failures according to its policy. Manual claims
 may bypass scheduled delay; they still cannot reclaim an active or terminal incident. To require manual
 investigation without execution, use `escalate ID --reason manual-review`.
-The CLI only exposes local operator operations and is not authenticated.
+The administrative CLI trusts the local database owner; reviewer preview and
+decision commands require a scoped credential. There is no public login API.
 The `show` command reveals potentially sensitive stored logs; do not publish
 its output or expose the CLI to untrusted users. List output omits evidence.
 
@@ -146,7 +157,7 @@ after migration. Subsequent detections use durable deduplication.
 - Signal health clearing only resets alert cooldown; it **does not** resolve any
   incident. No destructive actions or live recovery verification occur here.
 - Data retention, PostgreSQL migration, multi-tenant access, distributed
-  processing, authenticated approvals and real remediation are later work.
+  processing, public account authentication and real remediation are later work.
 
 ## Verification
 

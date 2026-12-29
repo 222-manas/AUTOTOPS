@@ -1,8 +1,8 @@
-"""Durable, single-cluster incident storage and pre-approval lifecycle.
+"""Durable, single-cluster incident storage and review lifecycle.
 
 SQLite is the source of truth. Detection and deduplication are committed in the
 same transaction. JSON exports are an asynchronous, retryable compatibility
-projection. No method approves, executes or declares a workload recovered.
+projection. Reviews are durable decisions only; no infrastructure execution or recovery.
 """
 import json
 import logging
@@ -16,7 +16,9 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
-from jsonschema import validate
+from jsonschema import ValidationError, validate
+
+from ai_work.ai_pipeline.approval_store import ApprovalStoreMixin
 
 from ai_work.ai_pipeline.fixer.proposal import POLICY_VERSION, RemediationProposal
 
@@ -25,8 +27,9 @@ INCIDENT_SCHEMA = json.loads((SCHEMAS / "incident.json").read_text(encoding="utf
 DIAGNOSIS_SCHEMA = json.loads((SCHEMAS / "diagnosis.json").read_text(encoding="utf-8"))
 PROPOSAL_SCHEMA = json.loads((SCHEMAS / "remediation.json").read_text(encoding="utf-8"))
 
-STATES = ("DETECTED", "ANALYZING", "ANALYSIS_FAILED", "AWAITING_HUMAN_APPROVAL", "ESCALATED")
-VERSION = 3
+STATES = ("DETECTED", "ANALYZING", "ANALYSIS_FAILED", "AWAITING_HUMAN_APPROVAL",
+          "APPROVED", "REJECTED", "APPROVAL_EXPIRED", "ESCALATED")
+VERSION = 4
 APPLICATION_ID = 0x41544F50  # "ATOP"
 LOG = logging.getLogger("autotops.incident_store")
 
@@ -110,7 +113,7 @@ class RetryPolicy:
         return min(self.max_backoff, self.base_backoff * 2 ** max(0, attempts - 1))
 
 
-class IncidentStore:
+class IncidentStore(ApprovalStoreMixin):
     def __init__(self, path, *, clock=time.time):
         self.path = Path(path)
         self.clock = clock
@@ -125,11 +128,11 @@ class IncidentStore:
         self._initialize()
 
     @contextmanager
-    def _connection(self, *, write=False):
+    def _connection(self, *, write=False, foreign_keys=True):
         conn = sqlite3.connect(self.path, timeout=10, isolation_level=None)
         try:
             conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA foreign_keys=ON")
+            conn.execute("PRAGMA foreign_keys=ON" if foreign_keys else "PRAGMA foreign_keys=OFF")
             conn.execute("PRAGMA synchronous=FULL")
             if write:
                 conn.execute("BEGIN IMMEDIATE")
@@ -144,15 +147,19 @@ class IncidentStore:
             conn.close()
 
     def _initialize(self):
-        with self._connection(write=True) as conn:
+        # SQLite table rebuild requires FK enforcement off on this migration
+        # connection only, before BEGIN; verify all foreign keys before commit.
+        with self._connection(write=True, foreign_keys=False) as conn:
             version = conn.execute("PRAGMA user_version").fetchone()[0]
             app_id = conn.execute("PRAGMA application_id").fetchone()[0]
             if version == VERSION and app_id == APPLICATION_ID:
                 return
-            if version in (1, 2) and app_id == APPLICATION_ID:
+            if version in (1, 2, 3) and app_id == APPLICATION_ID:
                 if version == 1:
                     self._migrate_v2(conn)
-                self._migrate_v3(conn)
+                if version <= 2:
+                    self._migrate_v3(conn)
+                self._migrate_v4(conn)
                 return
             if version != 0 or app_id != 0:
                 raise RuntimeError("Not a supported AutoTops incident database.")
@@ -214,6 +221,7 @@ class IncidentStore:
             conn.execute(f"PRAGMA application_id={APPLICATION_ID}")
             self._migrate_v2(conn)
             self._migrate_v3(conn)
+            self._migrate_v4(conn)
         # If another process opened the just-initialized database, WAL setup can
         # briefly be busy. SQLite rollback-journal transactions remain durable.
         try:
@@ -244,6 +252,55 @@ class IncidentStore:
             """, (now, row["incident_id"]))
             self._history(conn, row["incident_id"], "AWAITING_HUMAN_APPROVAL", "ESCALATED", now,
                           {"event": "legacy_proposal_requires_review", "policy_version": POLICY_VERSION})
+        conn.execute("PRAGMA user_version=3")
+
+    def _migrate_v4(self, conn):
+        # Expand the incident state CHECK by a transactional SQLite table rebuild.
+        conn.execute("""
+            CREATE TABLE incidents_v4 (
+                incident_id TEXT PRIMARY KEY, namespace TEXT NOT NULL, service TEXT NOT NULL,
+                failure_type TEXT NOT NULL, severity TEXT NOT NULL, payload TEXT NOT NULL,
+                state TEXT NOT NULL CHECK (state IN (
+                    'DETECTED','ANALYZING','ANALYSIS_FAILED','AWAITING_HUMAN_APPROVAL',
+                    'APPROVED','REJECTED','APPROVAL_EXPIRED','ESCALATED'
+                )),
+                created_at REAL NOT NULL, updated_at REAL NOT NULL, exported_at REAL,
+                export_attempts INTEGER NOT NULL DEFAULT 0, last_export_error TEXT,
+                analysis_result TEXT, attempts INTEGER NOT NULL DEFAULT 0,
+                lease_token TEXT, lease_expires_at REAL, next_attempt_at REAL,
+                last_analysis_error TEXT,
+                CHECK ((state='ANALYZING' AND lease_token IS NOT NULL AND lease_expires_at IS NOT NULL)
+                       OR (state!='ANALYZING' AND lease_token IS NULL AND lease_expires_at IS NULL))
+            )
+        """)
+        columns = ("incident_id,namespace,service,failure_type,severity,payload,state,created_at,"
+                   "updated_at,exported_at,export_attempts,last_export_error,analysis_result,attempts,"
+                   "lease_token,lease_expires_at,next_attempt_at,last_analysis_error")
+        conn.execute(f"INSERT INTO incidents_v4({columns}) SELECT {columns} FROM incidents")
+        conn.execute("DROP TABLE incidents")
+        conn.execute("ALTER TABLE incidents_v4 RENAME TO incidents")
+        conn.execute("CREATE INDEX incidents_queue ON incidents(state,created_at,incident_id)")
+        conn.execute("CREATE INDEX incident_export_queue ON incidents(exported_at,created_at)")
+        conn.execute("CREATE INDEX incident_analysis_retry ON incidents(state,next_attempt_at)")
+        self._create_review_schema(conn)
+        now = self.clock()
+        # Only current policy results receive a review; their original analysis
+        # timestamp controls age, so migration never extends a review deadline.
+        for row in conn.execute("SELECT * FROM incidents WHERE state='AWAITING_HUMAN_APPROVAL'").fetchall():
+            if self._stored_policy_valid(conn, row) and row["updated_at"] <= now:
+                self._open_review(conn, row["incident_id"], row["analysis_result"], row["updated_at"])
+                review = self._review_row(conn, row["incident_id"])
+                self._history(conn, row["incident_id"], row["state"], row["state"], now,
+                              {"event": "review_migrated", "proposal_digest": review["proposal_digest"],
+                               "review_expires_at": review["review_expires_at"]})
+            else:
+                conn.execute("UPDATE incidents SET state='ESCALATED',updated_at=? WHERE incident_id=?",
+                             (now, row["incident_id"]))
+                self._history(conn, row["incident_id"], row["state"], "ESCALATED", now,
+                              {"event": "review_migration_policy_denied"})
+        self._expire_reviews(conn, now, limit=None)
+        if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise RuntimeError("Foreign key integrity check failed during migration.")
         conn.execute(f"PRAGMA user_version={VERSION}")
 
     @staticmethod
@@ -377,26 +434,35 @@ class IncidentStore:
         }
 
     def get(self, incident_id):
-        with self._connection() as conn:
-            return self._record(self._row(conn, incident_id))
+        with self._connection(write=True) as conn:
+            self._expire_reviews(conn, self.clock(), incident_id=incident_id)
+            record = self._record(self._row(conn, incident_id))
+            review = self._review_row(conn, incident_id)
+            record["review"] = dict(review) if review is not None else None
+            return record
 
     def list(self, *, state=None, limit=100):
         if state is not None and state not in STATES:
             raise ValueError("Unknown lifecycle state.")
         if not isinstance(limit, int) or not 1 <= limit <= 1000:
             raise ValueError("Limit must be between 1 and 1000.")
-        with self._connection() as conn:
+        with self._connection(write=True) as conn:
+            self._expire_reviews(conn, self.clock(), limit=None)
             rows = conn.execute("""
-                SELECT incident_id,namespace,service,failure_type,severity,state,
+                SELECT i.incident_id,namespace,service,failure_type,severity,state,
                        created_at,updated_at,exported_at,export_attempts,last_export_error,
-                       attempts,lease_expires_at,next_attempt_at,last_analysis_error
-                FROM incidents WHERE (? IS NULL OR state=?)
-                ORDER BY created_at,incident_id LIMIT ?
+                       attempts,lease_expires_at,next_attempt_at,last_analysis_error,
+                       r.proposal_digest,r.review_expires_at,r.decision,r.reviewer_id,
+                       r.decided_at,r.approval_expires_at
+                FROM incidents i LEFT JOIN incident_reviews r USING(incident_id)
+                WHERE (? IS NULL OR state=?)
+                ORDER BY created_at,i.incident_id LIMIT ?
             """, (state, state, limit)).fetchall()
             return [dict(row) for row in rows]
 
     def history(self, incident_id):
-        with self._connection() as conn:
+        with self._connection(write=True) as conn:
+            self._expire_reviews(conn, self.clock(), incident_id=incident_id)
             self._row(conn, incident_id)
             rows = conn.execute("""
                 SELECT sequence,from_state,to_state,changed_at,detail
@@ -469,6 +535,7 @@ class IncidentStore:
             raise ValueError("Lease must be finite and positive.")
         with self._connection(write=True) as conn:
             now = self.clock()
+            self._expire_reviews(conn, now)
             # Process a bounded number per poll, keeping writer transactions short.
             abandoned = conn.execute("""
                 SELECT * FROM incidents WHERE state='ANALYZING' AND lease_expires_at<=?
@@ -500,8 +567,9 @@ class IncidentStore:
             raise LifecycleError("Analysis lease is stale or invalid.")
         return row
 
-    def finish_analysis(self, incident_id, token, result, *, diagnoser=None):
-        """Persist a schema-valid, unapproved proposal against exactly the stored evidence."""
+    @staticmethod
+    def _validate_analysis(incident_id, result, diagnoser):
+        """Recompute and serialize a policy-validated analysis."""
         if diagnoser not in (None, "mock", "ollama"):
             raise ValueError("Unsupported diagnoser provenance.")
         required = {"incident_id", "incident", "status", "diagnosis", "proposal", "execution_performed",
@@ -528,7 +596,29 @@ class IncidentStore:
             raise ValueError("A restart candidate requires non-mock diagnoser provenance.")
         if _json(result["proposal"]) != _json(expected):
             raise ValueError("Proposal does not match the current remediation policy.")
-        serialized = _json(result)
+        return _json(result)
+
+    def _stored_policy_valid(self, conn, row):
+        try:
+            result = json.loads(row["analysis_result"])
+            provenance = conn.execute("""
+                SELECT detail FROM incident_history WHERE incident_id=? AND to_state='AWAITING_HUMAN_APPROVAL'
+                AND from_state='ANALYZING' ORDER BY sequence DESC LIMIT 1
+            """, (row["incident_id"],)).fetchone()
+            if provenance is None:
+                return False
+            detail = json.loads(provenance["detail"])
+            if detail.get("event") != "analysis_completed" or detail.get("policy_version") != POLICY_VERSION:
+                return False
+            return (self._validate_analysis(row["incident_id"], result, detail.get("diagnoser")) == row["analysis_result"]
+                    and _json(result["incident"]) == row["payload"]
+                    and result["proposal"]["target"] == row["service"])
+        except (ValueError, ValidationError, KeyError, TypeError, AttributeError):
+            return False
+
+    def finish_analysis(self, incident_id, token, result, *, diagnoser=None):
+        """Persist a policy-checked proposal and open its time-limited review atomically."""
+        serialized = self._validate_analysis(incident_id, result, diagnoser)
         with self._connection(write=True) as conn:
             now = self.clock()
             row = self._active_claim(conn, incident_id, token, now)
@@ -539,8 +629,12 @@ class IncidentStore:
                     lease_token=NULL,lease_expires_at=NULL,next_attempt_at=NULL,last_analysis_error=NULL
                     WHERE incident_id=?
             """, (now, serialized, incident_id))
+            self._open_review(conn, incident_id, serialized, now)
+            review = self._review_row(conn, incident_id)
             self._history(conn, incident_id, "ANALYZING", "AWAITING_HUMAN_APPROVAL", now,
-                          {"event": "analysis_completed", "diagnoser": diagnoser, "policy_version": POLICY_VERSION})
+                          {"event": "analysis_completed", "diagnoser": diagnoser, "policy_version": POLICY_VERSION,
+                           "proposal_digest": review["proposal_digest"],
+                           "review_expires_at": review["review_expires_at"]})
 
     def fail_analysis(self, incident_id, token, reason, *, policy=None):
         """Record an error; automatic callers atomically schedule or escalate."""
@@ -572,8 +666,8 @@ class IncidentStore:
         with self._connection(write=True) as conn:
             now = self.clock()
             row = self._row(conn, incident_id)
-            if row["state"] not in ("DETECTED", "ANALYSIS_FAILED", "AWAITING_HUMAN_APPROVAL"):
-                raise LifecycleError("Escalation is not allowed during active analysis or after escalation.")
+            if row["state"] not in ("DETECTED", "ANALYSIS_FAILED", "AWAITING_HUMAN_APPROVAL", "APPROVED"):
+                raise LifecycleError("Escalation is not allowed during active analysis or from terminal review states.")
             conn.execute("UPDATE incidents SET state='ESCALATED',updated_at=?,next_attempt_at=NULL WHERE incident_id=?",
                          (now, incident_id))
             self._history(conn, incident_id, row["state"], "ESCALATED", now,

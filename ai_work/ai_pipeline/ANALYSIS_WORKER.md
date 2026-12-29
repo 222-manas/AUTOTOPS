@@ -22,14 +22,15 @@ flowchart TD
 ## Start the pipeline (PowerShell)
 
 Install dependencies in the same Python environment before running the processes.
-Before upgrading from Part 2 or 3, stop **all** old Watcher/worker/CLI processes
+Before upgrading from Parts 2–4, stop **all** old Watcher/worker/CLI processes
 and back up the database using SQLite's backup API or a consistent snapshot.
-The current version upgrades recognized schema-v1/v2 databases to schema v3.
+The current version upgrades recognized schema-v1/v2/v3 databases to schema v4.
 It adds any missing retry fields and preserves snapshots, existing history, active
 leases and signal cooldowns. Pre-policy approval-pending results are retained but
-escalated for manual review. Older code rejects v3 databases; restart all
+escalated for manual review. Policy-validated prior results receive reviews with
+original analysis timestamps. Older code rejects v4 databases; restart all
 components on the updated branch. Unknown databases are not migrated. See the
-[remediation policy guide](REMEDIATION_POLICY.md).
+[remediation policy guide](REMEDIATION_POLICY.md) and [human approval guide](HUMAN_APPROVAL.md).
 
 Terminal 1 (repository root):
 
@@ -74,7 +75,8 @@ escalates. All attempts, error codes, retry timestamps and lifecycle events
 are persisted. An abandoned lease is eligible for recovery after its original
 expiry and the corresponding retry delay; if the budget is exhausted, it
 escalates instead. Pending jobs are resumed when the worker restarts; terminal
-approval-pending and escalated incidents are not rerun. Recovering an older
+approval-pending, approved, rejected, expired and escalated incidents are not rerun.
+Idle worker polling also expires due pending reviews and granted approvals. Recovering an older
 manual failure counts its prior attempts. Manual operator claims may explicitly
 bypass backoff, but cannot claim an active lease or terminal state.
 
@@ -92,8 +94,8 @@ The worker is a foreground CLI intended to be run independently or supervised
 by the deployment process manager. Ctrl+C/SIGTERM requests a stop after the
 current bounded attempt; forcible termination leaves a recoverable lease.
 On Windows, process-manager termination may be forcible. No daemon/service
-installation, distributed queue, automatic notification, or authenticated
-approval endpoint is included yet.
+installation, distributed queue, automatic notification, or public approval
+endpoint is included yet. Scoped local reviewer decisions are available in Part 5.
 
 Inspect persisted progress:
 

@@ -1,9 +1,10 @@
 # AI Work — Incident Response Pipeline
 
-This component consumes normalized incident JSON from the observability Watcher and runs diagnosis, validation, remediation proposal, approval handoff, recovery-result handling, and reporting.
+This component consumes durable incidents or normalized incident JSON from the observability Watcher and runs diagnosis, validation, remediation proposal, approval handoff, recovery-result handling, and reporting.
 
 ## Modules
 
+- `approval_store.py` — durable reviewer authorization, decisions, expiry and audit. See [human approval guide](HUMAN_APPROVAL.md).
 - `incident_loader.py` — loads and validates the shared incident JSON contract.
 - `diagnoser/` — diagnostic context, exact evidence references, mock/Ollama diagnosis, and strict output validation.
 - `fixer/` — deterministic remediation policy, legacy approval manager, and dry-run execution handoff. See [policy guide](REMEDIATION_POLICY.md).
@@ -38,6 +39,6 @@ ollama pull llama3.2:3b
 python -m ai_work.ai_pipeline.runner .\ai_work\examples\incident-CrashLoopBackOff.json --diagnoser ollama --output .\artifacts\incident-analysis.json
 ```
 
-The result includes the incident, validated diagnosis, and remediation proposal. Its status is `AWAITING_HUMAN_APPROVAL`. The runner does not approve, execute, or claim recovery. An authorized human must review the proposal before the approval and execution-handoff components are used.
+The result includes the incident, validated diagnosis, and remediation proposal. Its status is `AWAITING_HUMAN_APPROVAL`. The runner does not approve, execute, or claim recovery. Authoritative approvals require the persistent store and scoped reviewer flow; the JSON runner alone does not authorize anything.
 
 **Execution boundary:** the pipeline validates diagnoses and prepares approval-gated remediation handoffs. Tests simulate execution and recovery; they do not prove real Kubernetes resources were changed.
