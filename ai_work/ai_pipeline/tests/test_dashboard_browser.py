@@ -159,3 +159,68 @@ def test_admin_audit_and_safety_stop(live, browser):
     expect(page.locator("#detail-content .detail-summary").get_by_text("Escalated", exact=True)).to_be_visible()
     assert store.get("INC-REVIEW")["state"] == "ESCALATED"
     page.close()
+
+
+def test_interactive_topology_refresh_incident_overlay_and_stale_status(live, browser):
+    from ai_work.ai_pipeline.tests.test_topology import synthetic_topology
+
+    url, store = live
+    page = browser.new_page(viewport={"width":1440,"height":1000})
+    errors=[]
+    page.on("pageerror",lambda error: errors.append(str(error)))
+    sign_in(page,url,"viewer")
+    page.get_by_role("button",name="Cluster topology",exact=True).click()
+    expect(page.locator("#topology-status")).to_have_text("Collector not configured")
+    assert not page.locator("#topology-workspace").is_visible()
+    at=time.time()
+    store.publish_topology("default","demo-api","kind-autotops",at,snapshot=synthetic_topology(at))
+    page.locator("#refresh").click()
+    expect(page.locator("#topology-status")).to_have_text("Live snapshot")
+    expect(page.locator("#topo-pods")).to_have_text("3")
+    expect(page.locator("#topo-ready")).to_have_text("2")
+    expect(page.locator("#topo-inspection")).to_contain_text("Service")
+    preview(page,"live-3d-topology")
+    # The projection responds to camera controls; not a decorative static picture.
+    canvas=page.locator("#topology-canvas")
+    before=canvas.evaluate("(c)=>c.toDataURL()")
+    page.get_by_role("button",name="Rotate right").click()
+    assert canvas.evaluate("(c)=>c.toDataURL()")!=before
+    page.get_by_role("button",name="Zoom in").click()
+    page.get_by_role("button",name="Reset",exact=True).click()
+    page.get_by_label("Select a resource").select_option("pod:uid-review")
+    expect(page.locator("#topo-inspection")).to_contain_text("Failed")
+    expect(page.locator("#topo-inspection")).to_contain_text("CPU usage")
+    expect(page.locator("#topo-inspection")).to_contain_text("0.12 cores")
+    preview(page,"topology-pod-inspector")
+    page.locator("#topo-inspection").get_by_role("button",name="INC-REVIEW",exact=False).click()
+    expect(page.get_by_role("heading",name="AI-assisted recommendation",exact=True)).to_be_visible()
+    page.get_by_label("Close incident details").click()
+    store.publish_topology("default","demo-api","kind-autotops",time.time(),failure="collection_timeout")
+    page.locator("#refresh").click()
+    expect(page.locator("#topology-status")).to_have_text("Stale snapshot")
+    expect(page.locator("#topo-ready")).to_have_text("Unknown")
+    expect(page.locator("#topo-inspection")).not_to_contain_text("0.12 cores")
+    page.get_by_label("Sign out").click()
+    expect(page.get_by_role("heading",name="Sign in")).to_be_visible()
+    assert "worker-a" not in page.locator("body").inner_text()
+    assert not errors
+    page.close()
+
+
+def test_mobile_topology_controls_and_no_horizontal_overflow(live, browser):
+    from ai_work.ai_pipeline.tests.test_topology import synthetic_topology
+
+    url,store=live
+    at=time.time()
+    store.publish_topology("default","demo-api","kind-autotops",at,snapshot=synthetic_topology(at))
+    page=browser.new_page(viewport={"width":390,"height":844},is_mobile=True,device_scale_factor=1,has_touch=True)
+    sign_in(page,url,"viewer")
+    page.get_by_label("Toggle navigation").click()
+    page.get_by_role("button",name="Cluster topology",exact=True).click()
+    expect(page.locator("#topology-status")).to_have_text("Live snapshot")
+    assert page.evaluate("document.documentElement.scrollWidth <= 390 && window.innerWidth <= 390")
+    page.get_by_role("button",name="Zoom in").click()
+    page.get_by_label("Select a resource").select_option("pod:uid-good")
+    expect(page.locator("#topo-inspection")).to_contain_text("Healthy")
+    preview(page,"mobile-topology")
+    page.close()

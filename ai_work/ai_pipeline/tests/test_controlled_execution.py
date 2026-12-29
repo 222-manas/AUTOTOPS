@@ -403,12 +403,13 @@ def test_v4_migration_preserves_approved_review_and_can_claim(approved):
         conn.execute("DROP TABLE recoveries")
         conn.execute("DROP TABLE execution_events")
         conn.execute("DROP TABLE executions")
+        conn.execute("DROP TABLE topology_snapshots")
         conn.execute("PRAGMA user_version=4")
     migrated = IncidentStore(store.path, clock=lambda: clock[0])
     assert migrated.get(ID) == previous
     assert claim(migrated, digest).target.pod_uid == UID
     with sqlite3.connect(store.path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (7,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (8,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

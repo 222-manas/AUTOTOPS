@@ -247,6 +247,7 @@ def test_v2_upgrade_preserves_legacy_result_but_quarantines_pending_proposal(tmp
         conn.execute("DROP INDEX api_incident_scope")
         for table in ("api_audit", "api_login_buckets", "api_sessions", "api_users", "recovery_events", "recoveries", "execution_events", "executions", "review_attempts", "incident_reviews", "reviewer_history", "reviewers"):
             conn.execute(f"DROP TABLE {table}")
+        conn.execute("DROP TABLE topology_snapshots")
         conn.execute("PRAGMA user_version=2")
     upgraded = IncidentStore(path, clock=lambda: 200)
     old = upgraded.get(incident["incident_id"])

@@ -1,4 +1,5 @@
 import {ApiClient} from "./api-client.js";
+import {TopologyView} from "./topology.js";
 
 const api = new ApiClient();
 const $ = id => document.getElementById(id);
@@ -19,7 +20,7 @@ const button = (label, cls, action) => {
 const STATES = ["DETECTED", "ANALYZING", "ANALYSIS_FAILED", "AWAITING_HUMAN_APPROVAL",
   "APPROVED", "REJECTED", "APPROVAL_EXPIRED", "ESCALATED", "EXECUTING", "EXECUTION_SUBMITTED",
   "EXECUTION_FAILED", "EXECUTION_UNKNOWN", "EXECUTION_BLOCKED", "RESOLVED", "RECOVERY_ESCALATED"];
-const TITLES = {overview: "Operations overview", incidents: "Incident management", review: "Human review queue",
+const TITLES = {overview: "Operations overview", topology: "Cluster topology", incidents: "Incident management", review: "Human review queue",
   recovery: "Execution & recovery", audit: "Audit history"};
 const pretty = v => v == null ? "—" : String(v).replaceAll("_", " ").toLowerCase().replace(/^./, c => c.toUpperCase());
 const date = v => Number.isFinite(v) && v > 0 ? new Date(v * 1000).toLocaleString([], {dateStyle: "medium", timeStyle: "short"}) : "—";
@@ -53,7 +54,9 @@ function closeNavigation() {
   $("sidebar").classList.remove("open");
   $("mobile-menu").setAttribute("aria-expanded", "false");
 }
+const topology = new TopologyView(id => openDetail(id));
 function clearSession(message = "") {
+  topology.clear();
   epoch++; user = null; api.clear(); clearTimeout(expiryTimer); expiry = 0;
   signingIn = false; refreshing = false; writing = false; pending = null;
   detail = null; detailId = null; detailVersion++; refreshVersion++;
@@ -124,7 +127,7 @@ function setView(target, filter) {
   put("page-title", TITLES[target]);
   put("queue-title", target === "review" ? "Incident review queue" : target === "recovery" ? "Execution & recovery incidents" : "Incident queue");
   put("queue-caption", target === "recovery" ? "Inspect remediation claims, workload holds, and recovery checks. Filter by any lifecycle state." : "Select an incident to inspect its evidence and lifecycle.");
-  hide("overview-view", target !== "overview"); hide("incident-section", target === "audit"); hide("audit-section", target !== "audit");
+  hide("overview-view", target !== "overview"); hide("topology-view", target !== "topology"); hide("incident-section", ["audit", "topology"].includes(target)); hide("audit-section", target !== "audit");
   for (const el of document.querySelectorAll(".nav-link[data-view]")) {
     el.classList.toggle("active", el.dataset.view === target);
     if (el.dataset.view === target) el.setAttribute("aria-current", "page");
@@ -201,15 +204,22 @@ function renderAudit(data) {
 async function refresh(reset = false) {
   if (!user || refreshing && !reset) return;
   if (Date.now() >= expiry) { clearSession("Your session expired. Sign in again."); return; }
-  const generation = epoch, version = ++refreshVersion, auditMode = view === "audit";
+  const generation = epoch, version = ++refreshVersion, auditMode = view === "audit", topologyMode = view === "topology";
   const valid = () => active(generation) && refreshVersion === version;
   refreshing = true; $("refresh").disabled = true; connection("loading", "Refreshing");
-  if (reset) {
+  if (reset && !topologyMode) {
     hide(auditMode ? "audit-table-wrap" : "incident-table-wrap");
     hide(auditMode ? "audit-empty" : "incident-empty"); hide(auditMode ? "audit-loading" : "incident-loading", false);
   }
   for (const id of ["prev-page", "next-page", "audit-prev", "audit-next"]) $(id).disabled = true;
   try {
+    if (topologyMode) {
+      const data = await api.topology();
+      if (!valid()) return;
+      topology.render(data);
+      connection("", "API connected");
+      return;
+    }
     const [summary, data] = await Promise.all([api.overview(), auditMode ? api.audit(auditPages.at(-1)) : api.incidents($("state-filter").value, pages.at(-1))]);
     if (!valid()) return;
     renderOverview(summary); if (auditMode) renderAudit(data); else renderIncidents(data);
@@ -217,13 +227,15 @@ async function refresh(reset = false) {
   } catch (error) {
     if (!valid()) return;
     connection("offline", "Refresh failed");
+    if (topologyMode) topology.disconnected();
     hide("incident-loading"); hide("audit-loading");
     handleError(error);
   } finally {
     if (valid()) { refreshing = false; $("refresh").disabled = false; }
   }
 }
-setInterval(() => { if (user && !document.hidden && !writing) refresh(); }, 30000);
+setInterval(() => { if (user && !document.hidden && !writing && view !== "topology") refresh(); }, 30000);
+setInterval(() => { if (user && !document.hidden && !writing && view === "topology") refresh(); }, 10000);
 document.addEventListener("visibilitychange", () => { if (!document.hidden && user && Date.now() >= expiry) clearSession("Your session expired. Sign in again."); });
 $("find-form").addEventListener("submit", e => {
   e.preventDefault(); const id = $("find-id").value.trim();

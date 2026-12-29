@@ -409,6 +409,7 @@ def test_schema_v5_upgrade_preserves_execution_approval_and_deadline(submitted):
         conn.execute("DROP INDEX one_workload_execution")
         conn.execute("ALTER TABLE executions DROP COLUMN released_at")
         conn.execute("CREATE UNIQUE INDEX one_workload_execution ON executions(namespace,service) WHERE status IN ('CLAIMED','DISPATCHING','SUBMITTED','UNKNOWN')")
+        conn.execute("DROP TABLE topology_snapshots")
         conn.execute("PRAGMA user_version=5")
     clock[0] = 150
     upgraded = IncidentStore(store.path, clock=lambda: clock[0])
@@ -416,7 +417,7 @@ def test_schema_v5_upgrade_preserves_execution_approval_and_deadline(submitted):
     assert record["review"] == prior["review"] and record["execution"] == prior["execution"]
     assert record["recovery"]["deadline"] == 100 + RECOVERY_SECONDS
     with sqlite3.connect(store.path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (7,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (8,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

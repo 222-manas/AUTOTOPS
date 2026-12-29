@@ -22,6 +22,7 @@ from ai_work.ai_pipeline.approval_store import ApprovalStoreMixin
 from ai_work.ai_pipeline.execution_store import ExecutionStoreMixin
 from ai_work.ai_pipeline.recovery_store import RecoveryStoreMixin
 from ai_work.ai_pipeline.api_store import ApiStoreMixin
+from ai_work.ai_pipeline.topology_store import TopologyStoreMixin
 
 from ai_work.ai_pipeline.fixer.proposal import POLICY_VERSION, RemediationProposal
 
@@ -35,7 +36,7 @@ STATES = ("DETECTED", "ANALYZING", "ANALYSIS_FAILED", "AWAITING_HUMAN_APPROVAL",
           "EXECUTION_SUBMITTED", "EXECUTION_FAILED", "EXECUTION_UNKNOWN", "EXECUTION_BLOCKED")
 V5_STATES = STATES
 STATES = V5_STATES + ("RESOLVED", "RECOVERY_ESCALATED")
-VERSION = 7
+VERSION = 8
 APPLICATION_ID = 0x41544F50  # "ATOP"
 LOG = logging.getLogger("autotops.incident_store")
 
@@ -119,7 +120,7 @@ class RetryPolicy:
         return min(self.max_backoff, self.base_backoff * 2 ** max(0, attempts - 1))
 
 
-class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin, RecoveryStoreMixin, ApiStoreMixin):
+class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin, RecoveryStoreMixin, ApiStoreMixin, TopologyStoreMixin):
     def __init__(self, path, *, clock=time.time):
         self.path = Path(path)
         self.clock = clock
@@ -160,7 +161,7 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin, RecoveryStoreMixin,
             app_id = conn.execute("PRAGMA application_id").fetchone()[0]
             if version == VERSION and app_id == APPLICATION_ID:
                 return
-            if version in (1, 2, 3, 4, 5, 6) and app_id == APPLICATION_ID:
+            if version in (1, 2, 3, 4, 5, 6, 7) and app_id == APPLICATION_ID:
                 if version == 1:
                     self._migrate_v2(conn)
                 if version <= 2:
@@ -171,7 +172,9 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin, RecoveryStoreMixin,
                     self._migrate_v5(conn)
                 if version <= 5:
                     self._migrate_v6(conn)
-                self._migrate_v7(conn)
+                if version <= 6:
+                    self._migrate_v7(conn)
+                self._migrate_v8(conn)
                 return
             if version != 0 or app_id != 0:
                 raise RuntimeError("Not a supported AutoTops incident database.")
@@ -237,6 +240,7 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin, RecoveryStoreMixin,
             self._migrate_v5(conn)
             self._migrate_v6(conn)
             self._migrate_v7(conn)
+            self._migrate_v8(conn)
         # If another process opened the just-initialized database, WAL setup can
         # briefly be busy. SQLite rollback-journal transactions remain durable.
         try:
@@ -344,7 +348,13 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin, RecoveryStoreMixin,
         self._create_api_schema(conn)
         if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise RuntimeError("Foreign key integrity check failed during API migration.")
-        conn.execute(f"PRAGMA user_version={VERSION}")
+        conn.execute("PRAGMA user_version=7")
+
+    def _migrate_v8(self, conn):
+        self._create_topology_schema(conn)
+        if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise RuntimeError("Foreign key integrity check failed during topology migration.")
+        conn.execute("PRAGMA user_version=8")
 
     @staticmethod
     def _history(conn, incident_id, before, after, now, detail):

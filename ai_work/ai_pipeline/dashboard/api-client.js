@@ -52,6 +52,7 @@ export class ApiClient {
 
   me() { return this.#request("/auth/me"); }
   logout() { return this.#request("/auth/logout", {method: "POST"}); }
+  topology() { return this.#request("/topology"); }
   overview() { return this.#request("/overview"); }
   #query(path, params) {
     const query = new URLSearchParams();

@@ -112,6 +112,7 @@ incident/account data. Requests with a body use UTF-8 JSON.
 | POST | /api/v1/auth/login | public (rate limited) |
 | GET | /api/v1/auth/me | all authenticated |
 | POST | /api/v1/auth/logout | all authenticated |
+| GET | /api/v1/topology (no query parameters) | all authenticated |
 | GET | /api/v1/overview | all authenticated |
 | GET | /api/v1/incidents | all authenticated |
 | GET | /api/v1/incidents/{incident_id} | all authenticated |
@@ -250,3 +251,5 @@ on all routes. A future dashboard should use same-origin secure transport
 and must not persist bearer tokens in browser localStorage. Multi-cluster
 identity, multi-tenant isolation and distributed DB architecture remain
 later work.
+
+Part 10 adds schema v8 and a scoped read-only topology snapshot route; see [TOPOLOGY_GUIDE.md](TOPOLOGY_GUIDE.md). No cluster credentials enter the HTTP API.

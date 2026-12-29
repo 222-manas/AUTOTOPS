@@ -77,6 +77,7 @@
         <span class="nav-heading">WORKSPACE</span>
         <nav aria-label="Workspace">
           <button class="nav-link active" type="button" data-view="overview" aria-current="page"><span class="nav-icon grid-icon" aria-hidden="true"></span>Overview</button>
+          <button class="nav-link" type="button" data-view="topology"><span class="brand-symbol topology-icon" aria-hidden="true"><span></span><span></span><span></span></span>Cluster topology</button>
           <button class="nav-link" type="button" data-view="incidents"><span class="nav-icon pulse-icon" aria-hidden="true"></span>Incidents</button>
           <button class="nav-link" type="button" data-view="review"><span class="nav-icon check-icon" aria-hidden="true"></span>Review queue<span id="nav-review-count" class="nav-count" hidden></span></button>
           <button class="nav-link" type="button" data-view="recovery"><span class="nav-icon recovery-icon" aria-hidden="true"></span>Execution &amp; recovery</button>
@@ -170,6 +171,53 @@
         </div>
       </section>
 
+      <section id="topology-view" hidden aria-labelledby="topology-view-title">
+        <div class="section-title">
+          <div><h2 id="topology-view-title">Workload topology</h2><p class="muted">Live Kubernetes resources and incident overlays within your assigned namespace and service.</p></div>
+          <span class="badge blue" id="topology-status" role="status">Waiting for collector</span>
+        </div>
+        <div class="topology-stats" aria-label="Topology metrics">
+          <div class="topology-stat"><span>Pods observed</span><strong id="topo-pods">—</strong></div>
+          <div class="topology-stat"><span>Ready pods</span><strong id="topo-ready">—</strong></div>
+          <div class="topology-stat"><span>Active incidents</span><strong id="topo-incidents">—</strong></div>
+          <div class="topology-stat"><span>Prometheus</span><strong id="topo-prometheus">—</strong></div>
+        </div>
+        <div id="topology-notice" class="notice info" role="status">Collecting workload information…</div>
+        <div id="topology-workspace" class="topology-workspace" hidden>
+          <section class="panel topology-graph-panel" aria-labelledby="topology-graph-title">
+            <div class="topology-toolbar">
+              <div><h2 id="topology-graph-title">Infrastructure map</h2><p id="topology-scope" class="muted"></p></div>
+              <div class="topology-controls" aria-label="3D view controls">
+                <button type="button" id="topo-left" class="button secondary small" aria-label="Rotate left">↶</button>
+                <button type="button" id="topo-right" class="button secondary small" aria-label="Rotate right">↷</button>
+                <button type="button" id="topo-tilt" class="button secondary small" aria-label="Tilt map">◇</button>
+                <button type="button" id="topo-minus" class="button secondary small" aria-label="Zoom out">−</button>
+                <button type="button" id="topo-plus" class="button secondary small" aria-label="Zoom in">+</button>
+                <button type="button" id="topo-reset" class="button secondary small">Reset</button>
+              </div>
+            </div>
+            <div class="canvas-wrap">
+              <canvas id="topology-canvas" width="900" height="520" aria-label="Interactive three-dimensional workload resource map. Use the resource picker for keyboard selection."></canvas>
+              <div class="map-hint" aria-hidden="true">Drag to orbit · select a cube · use + / − to zoom</div>
+            </div>
+            <div class="topology-legend">
+              <span><i class="legend-dot healthy"></i>Healthy</span><span><i class="legend-dot failed"></i>Failed</span><span><i class="legend-dot degraded"></i>Degraded / pending</span><span><i class="legend-dot unknown"></i>Unknown / placement</span><span><i class="legend-dot incident"></i>Active incident</span>
+            </div>
+            <div class="map-footer">Solid links: controller ownership. Dashed links: Service selector or pod placement; not verified traffic. Node conditions and cluster-wide resources are not queried.</div>
+          </section>
+          <section class="panel topology-inspector" aria-labelledby="topology-inspector-title">
+            <h2 id="topology-inspector-title">Resource inspector</h2>
+            <label for="topo-picker">Select a resource</label>
+            <select id="topo-picker" aria-label="Select a resource"></select>
+            <div id="topo-inspection" aria-live="polite"></div>
+          </section>
+        </div>
+        <section class="panel topology-unmatched" id="topo-unmatched-section" hidden>
+          <h2>Incidents without a current pod match</h2><p class="muted">Original pod UID is missing or no longer present. These incidents are not attributed to replacement pods.</p>
+          <div id="topo-unmatched"></div>
+        </section>
+      </section>
+
       <section class="panel incidents-panel" id="incident-section" aria-labelledby="queue-title">
         <div class="panel-heading queue-heading"><div><h2 id="queue-title">Incident queue</h2><p id="queue-caption" class="muted">Select an incident to inspect its evidence and lifecycle.</p></div>
           <div class="queue-tools">
@@ -196,7 +244,7 @@
         <div class="table-footer"><span id="audit-page-label">Page 1</span><div class="pagination"><button class="button secondary small" type="button" id="audit-prev" disabled>← Previous</button><button class="button secondary small" type="button" id="audit-next" disabled>Next →</button></div></div>
       </section>
 
-      <footer class="console-footer"><span>AutoTops V1 · Scoped control room</span><span>Auto-refresh every 30 seconds while visible</span></footer>
+      <footer class="console-footer"><span>AutoTops V1 · Scoped control room</span><span>Incident refresh: 30s · Topology refresh: 10s</span></footer>
     </main>
   </div>
 

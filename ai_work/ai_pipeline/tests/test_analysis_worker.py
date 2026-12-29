@@ -258,6 +258,7 @@ def test_upgrade_v1_keeps_incidents_signal_history_and_active_lease(tmp_path):
         conn.execute("DROP INDEX incident_analysis_retry")
         conn.execute("ALTER TABLE incidents DROP COLUMN next_attempt_at")
         conn.execute("ALTER TABLE incidents DROP COLUMN last_analysis_error")
+        conn.execute("DROP TABLE topology_snapshots")
         conn.execute("PRAGMA user_version=1")
 
     upgraded = IncidentStore(path, clock=clock)
@@ -269,7 +270,7 @@ def test_upgrade_v1_keeps_incidents_signal_history_and_active_lease(tmp_path):
     upgraded.finish_analysis("INC-001", claim.token, mock_pipeline(claim.incident, "mock", 150))
     assert upgraded.get("INC-001")["state"] == "AWAITING_HUMAN_APPROVAL"
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (7,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (8,)
 
 
 def test_recover_abruptly_terminated_claim_process(queue):

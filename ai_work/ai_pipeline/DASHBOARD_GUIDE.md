@@ -78,3 +78,9 @@ Tests use synthetic incidents and an isolated real Uvicorn server; no
 Kubernetes or Ollama services are required. A working Chromium/Chrome browser
 is required for the three Playwright tests. They cover reviewer decisions,
 admin audit/safety stop, viewer-only access, mobile layout and revocation.
+
+## Part 10: live workload topology
+
+The Cluster topology view uses an independently collected, persisted snapshot
+and secure read-only API. See [TOPOLOGY_GUIDE.md](TOPOLOGY_GUIDE.md) for
+setup, real 3D resource visualization, metric and scope requirements.

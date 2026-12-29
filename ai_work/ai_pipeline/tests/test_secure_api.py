@@ -439,12 +439,13 @@ def test_schema_v6_migration_preserves_prior_records(api):
         for table in ("api_audit","api_login_buckets","api_sessions","api_users"):
             conn.execute(f"DROP TABLE {table}")
         conn.execute("DROP INDEX api_incident_scope")
+        conn.execute("DROP TABLE topology_snapshots")
         conn.execute("PRAGMA user_version=6")
     old_record_before=store.get(I)
     upgraded=IncidentStore(store.path,clock=lambda:clock[0])
     assert upgraded.get(I)==old_record_before and upgraded.list_api_users()==[]
     with sqlite3.connect(store.path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone()==(7,)
+        assert conn.execute("PRAGMA user_version").fetchone()==(8,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall()==[]
 
 

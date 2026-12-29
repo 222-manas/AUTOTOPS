@@ -29,7 +29,8 @@ DASHBOARD_CSP = (b"default-src 'none'; script-src 'self'; style-src 'self'; "
                  b"connect-src 'self'; img-src 'self'; base-uri 'none'; "
                  b"form-action 'self'; frame-ancestors 'none'; object-src 'none'")
 DASHBOARD_ASSETS = {"styles.css": "text/css", "app.js": "text/javascript",
-                    "api-client.js": "text/javascript"}
+                    "api-client.js": "text/javascript",
+                    "topology.js": "text/javascript"}
 HOST = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?")
 BEARER = HTTPBearer(auto_error=False, description="Short-lived AutoTops opaque access token")
 IncidentId = Annotated[str, Path(pattern=r"^INC-[A-Za-z0-9-]{1,124}$", max_length=128)]
@@ -285,6 +286,17 @@ class IncidentDetail(IncidentView):
     proposal: ProposalView | None
 
 
+class TopologyView(BaseModel):
+    namespace: str
+    service: str
+    status: Literal["not_configured", "unavailable", "stale", "live"]
+    checked_at: float
+    last_attempt_at: float | None
+    last_outcome: str | None
+    snapshot: dict | None
+    incident_overlay: dict
+
+
 class OverviewView(BaseModel):
     total: int
     state_counts: dict[str, int]
@@ -376,6 +388,12 @@ def create_app(*, store=None, hosts=None, allow_loopback_http=None):
         if asset not in DASHBOARD_ASSETS:
             raise ApiProblem(404, "asset_not_found")
         return FileResponse(DASHBOARD_DIR / asset, media_type=DASHBOARD_ASSETS[asset])
+
+    @app.get("/api/v1/topology", response_model=TopologyView, tags=["topology"])
+    def topology(token: Access, request: Request):
+        if request.query_params:
+            raise ApiProblem(422, "validation_failed")
+        return store.api_topology(token)
 
     @app.get("/api/v1/overview", response_model=OverviewView, tags=["incidents"])
     def overview(token: Access):

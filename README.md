@@ -209,6 +209,20 @@ of incident lifecycle states, not a real-time Kubernetes topology.
 See the [dashboard guide](ai_work/ai_pipeline/DASHBOARD_GUIDE.md) for
 installation, account provisioning, browser tests and safety boundaries.
 
+## Live 3D workload topology (V1 Part 10)
+
+A separate read-only topology worker collects the exact named Kubernetes
+Service, Deployment, owner ReplicaSets, verified pods and their node placement.
+The dashboard renders an interactive 3D Canvas graph, supports orbit, tilt,
+zoom and resource inspection, overlays open incidents by pod UID and shows
+scoped Prometheus scrape, HTTP, CPU and memory metrics when available.
+Snapshots persist in schema v8; stale, missing or invalid observations never
+appear healthy. FastAPI retains its no-cluster-credentials boundary; the
+collector's dedicated namespace-scoped role cannot mutate resources.
+
+See [the topology guide](ai_work/ai_pipeline/TOPOLOGY_GUIDE.md) for setup,
+scope limitations, freshness, metric labels, read-only RBAC and tests.
+
 ## Demo deployment
 
 Review failure-simulation endpoints first; they intentionally disrupt the demo application.
@@ -230,6 +244,7 @@ The AI pipeline validates diagnoses and prepares approval-gated remediation hand
 ## Validation Results
 
 ### Automated Tests
+- V1 Part 10: local non-browser regression suite **461 passed** (50 Watcher + 411 AI/API tests, including 32 topology-specific tests). Includes scoped Kubernetes/Prometheus projections, durable freshness/failure fencing, API authorization, exact UID overlay, read-only RBAC and v7→v8 migration. Two additional Chromium topology scenarios run in CI with synthetic screenshots. No live cluster, real Prometheus, or public deployment was used.
 - V1 Part 9: local non-browser regression suite **429 passed** (50 Watcher + 379 AI/API tests, including three new dashboard API checks). Three real browser scenarios are configured in CI, with synthetic screenshots uploaded when available. The local execution workspace lacks a working browser binary, so browser validation requires the CI runner or an installed Chromium. No live cluster, real remediation, or public deployment was used.
 - V1 Part 8: local offline regression suite **426 passed** (50 Watcher + 376 AI pipeline tests, including 67 new API security cases). Includes real local Uvicorn smoke, Argon2id/password and opaque-session persistence, role/scope isolation, approval conflicts, revocation, strict input/transport checks and v6 migration. No live Kubernetes, Prometheus, Ollama or public TLS deployment used.
 - V1 Part 7: local offline regression suite **359 passed** (50 Watcher + 309 AI pipeline tests, including 73 new recovery cases). Includes read-only Kubernetes/Prometheus probes, fresh target/traffic evidence, persistent queue/leases, restart, timeout escalation, atomic resolution and hold release, and v5 migration. No live Kubernetes, Prometheus or Ollama service used.
