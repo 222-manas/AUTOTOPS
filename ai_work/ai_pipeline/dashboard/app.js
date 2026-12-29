@@ -358,6 +358,7 @@ async function openDetail(id) {
   detailId = id; detail = null; pending = null;
   put("detail-title", id); $("detail-content").replaceChildren(node("p", "muted", "Loading incident…"));
   if (!$("incident-dialog").open) $("incident-dialog").showModal();
+  $("detail-content").scrollTop = 0;
   $("detail-refresh").disabled = true;
   try {
     const [item, history] = await Promise.all([api.incident(id), api.history(id)]);
@@ -408,7 +409,7 @@ $("confirm-form").addEventListener("submit", async event => {
         const feedback = node("div", "notice" + (outcomeStyle ? " " + outcomeStyle : ""), outcome);
         feedback.setAttribute("role", "status");
         $("detail-content").prepend(feedback);
-        $("incident-dialog").scrollTop = 0;
+        $("detail-content").scrollTop = 0;
       }
     }
   }

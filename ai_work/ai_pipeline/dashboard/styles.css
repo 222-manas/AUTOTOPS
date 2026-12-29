@@ -273,3 +273,16 @@ dialog::backdrop{background:#020710a6;backdrop-filter:blur(3px)}
 .console-shell{display:block}.sidebar{position:fixed;left:0;top:0;bottom:0;height:100dvh;width:245px;transform:translateX(-105%);transition:transform .2s;box-shadow:8px 0 28px #0005}.sidebar.open{transform:translateX(0)}.sidebar .brand{margin-bottom:30px}.mobile-menu{display:grid;flex:none}.main-content{padding:16px 14px 0}.topbar{margin-bottom:22px;align-items:flex-start}.header-eyebrow{font-size:8px;letter-spacing:.8px}.header-actions{gap:7px;flex-wrap:wrap;justify-content:flex-end}.connection{font-size:10px;padding:5px 7px}.header-actions .button{min-height:33px;font-size:11px;padding:6px 9px}.header-title{gap:8px}.header-title h1{font-size:20px}.section-title{align-items:flex-start;flex-direction:column;gap:6px}.metric{min-height:114px;padding:12px}.metric>strong{font-size:30px}.metric-footer{font-size:10px}.metric-symbol{width:24px;height:24px}.topology-panel .panel-heading{flex-wrap:wrap}.topology{min-height:177px;gap:2px;padding-left:5px;padding-right:5px}.cube-scene{width:56px;height:68px}.cube{width:34px;height:34px;--half:17px}.node-name{font-size:10px}.node-subtitle{font-size:9px}.node-count{font-size:10px}.topology-footer{font-size:10px;padding:12px}.panel-heading{padding-left:13px;padding-right:13px}.distribution-foot{padding:12px 14px}.severity-bars{padding:5px 14px 14px}.queue-tools{gap:6px}.find-form{flex:1;max-width:190px}.state-filter{flex:1}.table-footer{padding:12px;flex-wrap:wrap}.console-footer{flex-direction:column;gap:5px}.incident-dialog{width:100%;max-width:100%;border-radius:0}.drawer-header,.drawer-content{padding-left:15px;padding-right:15px}.drawer-header h2{font-size:18px}.drawer-actions{gap:5px}}
 @media(max-width:390px){.metric-header{font-size:10px}.metric-symbol{display:none}.metric-footer{font-size:9px}.header-actions .connection{display:none}.header-actions .button{min-height:34px}.node-name{font-size:9px}.node-subtitle{font-size:9px}.node{gap:3px}.cube-scene{width:45px}.cube{width:28px;height:28px;--half:14px}}
 @media(prefers-reduced-motion:reduce){*,*:before,*:after{animation:none!important;transition:none!important;scroll-behavior:auto!important}}
+/* Keep drawer actions outside the scroll area. In narrow viewports a long
+   incident ID must wrap rather than push the close button off-screen. */
+.incident-dialog[open]{display:flex;flex-direction:column;overflow:hidden}
+.drawer-header{position:relative;flex:none;min-width:0}
+.drawer-header>div:first-child{flex:1;min-width:0}
+.drawer-actions .icon-button{flex:none}
+.drawer-content{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden}
+@media(max-width:700px){
+  .drawer-header{padding:13px 12px;gap:7px}
+  .drawer-header h2{font-size:16px;line-height:1.3}
+  .drawer-actions .button{font-size:11px;padding:6px 7px}
+  .drawer-actions .icon-button{width:34px;height:34px}
+}
