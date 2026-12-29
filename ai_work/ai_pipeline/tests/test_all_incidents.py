@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 
 from ai_work.ai_pipeline.incident_loader import IncidentLoader
@@ -38,6 +39,7 @@ EXAMPLES = [
 ]
 
 
+@pytest.mark.usefixtures("ollama_transport")
 def test_all_incidents():
     loader = IncidentLoader()
     context_builder = DiagnosticContext()

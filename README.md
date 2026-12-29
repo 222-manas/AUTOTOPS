@@ -10,7 +10,7 @@ Demo API -> Prometheus / Kubernetes API -> Observability Watcher
          -> evidence-linked diagnosis -> deterministic remediation policy
          -> AWAITING_HUMAN_APPROVAL -> scoped human review
          -> APPROVED / REJECTED / APPROVAL_EXPIRED (no infrastructure execution)
-         -> controlled execution / recovery / reporting (future production work)
+         -> separate controlled execution -> recovery verification -> RESOLVED or escalation
 ```
 
 ## Repository layout
@@ -23,7 +23,7 @@ Demo API -> Prometheus / Kubernetes API -> Observability Watcher
 - `ai_work/ai_pipeline/` — incident loader, diagnosis, validation, remediation proposals, approval handoff, recovery results, reporting, and CLI runner.
 - `ai_work/examples/` and `ai_work/schemas/` — sample incidents and JSON contracts.
 - `scripts/` — local demo helpers.
-- `.github/workflows/tests.yml` — CI for watcher and non-Ollama pipeline tests.
+- `.github/workflows/tests.yml` — CI for watcher and offline pipeline and browser tests.
 
 ## Setup (PowerShell, repository root)
 
@@ -34,24 +34,88 @@ python -m pip install --upgrade pip
 python -m pip install -r requirements-dev.txt
 ```
 
-## Run unit tests
+## V1 Part 11 — Integrated startup on Windows
 
-These tests do not require a running Kubernetes cluster or Ollama service:
+Use a trusted local Windows account, Python 3.11 or 3.12 and a private local
+directory. Stop previous workers and back up an existing database before
+starting. Keep one database per cluster. The example uses the default path.
+If you already use a different database, set AUTOTOPS_DB_PATH accordingly.
 
 ```powershell
-python -m pytest .\observability\watcher\tests -v
-python -m pytest .\ai_work\ai_pipeline -v --ignore=ai_work/ai_pipeline/diagnoser/test_ollama.py --ignore=ai_work/ai_pipeline/tests/test_ai_pipeline.py --ignore=ai_work/ai_pipeline/tests/test_all_incidents.py
+Set-Location C:\Users\asus\AUTOTOPS
+git switch feature/v1-production-foundation
+git pull --ff-only origin feature/v1-production-foundation
+py -3.11 -m venv .venv
+$python = ".\.venv\Scripts\python.exe"
+& $python -m pip install -r requirements-dev.txt
+$env:INCIDENT_DIR = "$HOME\autotops\incidents"
+$env:AUTOTOPS_DB_PATH = "$env:INCIDENT_DIR\autotops.sqlite3"
+# First use only. Enter a unique password of 12–128 characters at the hidden prompt.
+& $python -m ai_work.ai_pipeline.manage_api_users create reviewer1 --role reviewer --namespace default --service demo-api
+& $python -m ai_work.ai_pipeline.startup
 ```
 
-The three ignored test files call a live Ollama server. To run the complete suite, start Ollama at `http://localhost:11434`, pull `llama3.2:3b`, then run:
+Open http://127.0.0.1:8000/dashboard and sign in. Default startup serves the
+API and existing dashboard only. An empty database has no incidents or live
+topology. Use Ctrl+C to stop. Repeat the last command for subsequent starts
+in the same shell. Use --port 8010 if 8000 is occupied.
+
+For **read-only monitoring**, stop the dashboard-only process first. Start
+Ollama locally and make Prometheus available at the specified loopback port.
+Use a dedicated read-only kubeconfig context with access to the named Service,
+Deployment, ReplicaSets, pods, events and logs. Replace the example context
+name with the actual read-only context. In the same PowerShell session run
 
 ```powershell
 ollama pull llama3.2:3b
-python -m pytest .\observability\watcher\tests -v
-python -m pytest .\ai_work\ai_pipeline -v
+& $python -m ai_work.ai_pipeline.startup --context autotops-readonly --namespace default --service demo-api --prom-url http://127.0.0.1:9090
 ```
 
-GitHub Actions runs the non-Ollama unit tests on pushes and pull requests to `main`.
+Monitoring adds the Watcher, Ollama analysis, topology and recovery workers.
+It processes queued analyses in the shared database and checks outstanding
+recoveries for the exact context. The target flags scope detection and topology.
+API roles and workload scopes still govern access. Never use executor credentials
+for this launcher. Processes run as the same OS user and share local file access.
+For stronger isolation deploy services under separate identities. Loopback HTTP
+is for local use only. See [API deployment guidance](ai_work/ai_pipeline/API_GUIDE.md).
+
+Startup checks the port, SQLite integrity and write transaction, /health and
+/ready. Monitoring also checks Prometheus readiness, model availability and
+a scoped topology collection. A reachable Prometheus may lack fresh series.
+Inspect the topology freshness indicator and worker logs for degraded data.
+The supervisor stops its children on a child exit or three consecutive API
+readiness failures. Fix the reported dependency and restart. This checks
+process survival and API readiness, not every worker's progress.
+
+### Incident and safety checks
+
+- The Watcher persists detections, cooldowns and export retries. The analysis
+  worker validates evidence references and applies deterministic policy.
+- A scoped reviewer checks the complete evidence locally and approves the
+  exact proposal digest. The dashboard omits raw evidence. Approval alone
+  never starts execution. The [separate executor](ai_work/ai_pipeline/CONTROLLED_REMEDIATION.md)
+  defaults to dry-run and requires explicit authorization and UID confirmation.
+- An uncertain dispatch keeps the workload on hold. Never retry it manually.
+  The recovery worker checks Kubernetes identity, readiness, fresh scrapes
+  and traffic across three healthy observations before releasing the hold.
+  Investigate escalations using [recovery history](ai_work/ai_pipeline/RECOVERY_MONITORING.md).
+- The integrated test uses simulated external APIs and reopens SQLite between
+  stages. It verifies both accepted and ambiguous dispatch, duplicate denial,
+  scoped review and audit, and removal of the resolved incident overlay.
+  Chromium tests exercise the dashboard and 3D controls. These checks do
+  not certify a particular cluster, inference model or public deployment.
+
+## Run tests
+
+```powershell
+& $python -m playwright install chromium
+& $python -m pytest -q
+```
+
+CI runs both suites on this feature branch. Three legacy inference tests use
+simulated Ollama HTTP responses by default. For optional local model validation
+set `$env:AUTOTOPS_TEST_LIVE_OLLAMA = "1"` before pytest and remove it afterwards.
+This switch affects tests only.
 
 ## Run the AI pipeline against an incident file
 
@@ -274,7 +338,7 @@ The HTTP 500 responses used in this demonstration were intentionally generated b
 GitHub Actions run:
 https://github.com/222-manas/AUTOTOPS/actions/runs/38823560720
 
-### Lifecycle Integration Scope
+### Legacy handoff test scope
 The integration test covers the synthetic incident lifecycle: remediation proposal, explicit human approval, execution handoff, synthetic recovery result, and incident report generation.
 
 **Execution boundary:** The test verifies that the handoff reaches `READY_FOR_EXECUTION`. Recovery is synthetic, and no actual remediation or Kubernetes resource changes are performed. The test does not establish production recovery or end-to-end automated remediation.

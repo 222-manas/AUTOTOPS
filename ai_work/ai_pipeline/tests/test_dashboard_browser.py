@@ -74,14 +74,20 @@ def preview(page, name):
 
 
 def sign_in(page, url, username):
+    # Avoid continuously compositing the decorative login cube on software-only CI.
+    page.emulate_media(reduced_motion="reduce")
     page.goto(url)
     if username == "alice":
         preview(page, "desktop-sign-in")
     page.get_by_label("Username").fill(username)
     page.get_by_label("Password", exact=True).fill(PW)
-    page.get_by_role("button", name="Sign in").click()
+    # Argon2 login has its own 15s client deadline. Measure rendering after it completes.
+    with page.expect_response(url + "/api/v1/auth/login", timeout=15000) as login:
+        page.get_by_role("button", name="Sign in").click()
+    assert login.value.status == 200
     expect(page.locator("#total-count")).to_have_text("3")
     expect(page.locator("#review-count")).to_have_text("2")
+    page.emulate_media(reduced_motion="no-preference")
 
 
 def test_reviewer_can_review_and_confirm_without_browser_token_storage(live, browser):

@@ -1,4 +1,5 @@
 """Read-only Kubernetes collector; credentials are loaded lazily at runtime."""
+import os
 import re
 from functools import lru_cache
 
@@ -11,6 +12,12 @@ ANSI = re.compile(r"\x1b\[[0-9;]*m")
 
 @lru_cache(maxsize=1)
 def get_api():
+    if "AUTOTOPS_WATCH_CONTEXT" in os.environ:
+        context = os.environ["AUTOTOPS_WATCH_CONTEXT"]
+        if not context.strip():
+            raise ValueError("Empty Kubernetes context")
+        from ai_work.ai_pipeline.recovery_probe import KubernetesRecovery
+        return KubernetesRecovery.connect(context=context).core
     try:
         config.load_incluster_config()
     except config.ConfigException:

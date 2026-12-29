@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 from ai_work.ai_pipeline.incident_loader import IncidentLoader
 from ai_work.ai_pipeline.diagnoser.context import DiagnosticContext
@@ -10,6 +11,7 @@ from ai_work.ai_pipeline.recovery.verifier_result import RecoveryResult
 from ai_work.ai_pipeline.reporter.reporter import IncidentReporter
 
 
+@pytest.mark.usefixtures("ollama_transport")
 def test_ai_pipeline():
 
     # 1. Load real Manas Work Watcher incident
