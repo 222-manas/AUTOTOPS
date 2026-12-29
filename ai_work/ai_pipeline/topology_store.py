@@ -152,14 +152,14 @@ class TopologyStoreMixin:
             if snapshot is not None:
                 status = ("live" if row["outcome"] == "ok" and
                           0 <= now - row["observed_at"] <= STALE_SECONDS else "stale")
-            uids = [p["uid"] for p in snapshot["pods"]] if snapshot else []
+            uids = [p["uid"] for p in snapshot["pods"]] if status == "live" else []
             placeholders = ",".join("?" for _ in uids) or "NULL"
             # Group matches by immutable pod UID, never pod name. Scope-wide
             # HTTP incidents attach only to the service. Unknown/deleted UIDs
             # are visible as unmatched, not falsely attached to replacements.
             matches = conn.execute(f"""
                 WITH matched AS (
-                    SELECT incident_id,state,severity,updated_at,
+                    SELECT incident_id,state,severity,failure_type,updated_at,
                     CASE WHEN failure_type='HighHTTP5xxRate' THEN 'service'
                          WHEN json_extract(payload,'$.evidence.pod_status.uid') IN ({placeholders})
                          THEN 'pod:' || json_extract(payload,'$.evidence.pod_status.uid')
@@ -170,13 +170,13 @@ class TopologyStoreMixin:
                     ROW_NUMBER() OVER (PARTITION BY target ORDER BY updated_at DESC,incident_id) AS rank
                     FROM matched
                 )
-                SELECT incident_id,state,severity,target,total FROM ranked WHERE rank<=5
+                SELECT incident_id,state,severity,failure_type,target,total FROM ranked WHERE rank<=5
                 ORDER BY target,rank
             """, (*uids, namespace, service)).fetchall()
             overlay = {}
             for match in matches:
                 target = overlay.setdefault(match["target"], {"count": match["total"], "incidents": []})
-                target["incidents"].append({k: match[k] for k in ("incident_id", "state", "severity")})
+                target["incidents"].append({k: match[k] for k in ("incident_id", "state", "severity", "failure_type")})
             return {"namespace": namespace, "service": service, "status": status,
                     "checked_at": now, "last_attempt_at": row["attempted_at"] if row else None,
                     "last_outcome": row["outcome"] if row else None, "snapshot": snapshot,

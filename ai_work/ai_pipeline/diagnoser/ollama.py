@@ -53,7 +53,10 @@ class OllamaDiagnoser(Diagnoser):
             "(list of exact keys from evidence_catalog, or [] if none), confidence "
             "(number 0 to 1), recommended_action (one of investigate, restart, scale, "
             "rollback). Prefer investigate unless justified. No commands, parameters, "
-            "extra fields, approval or execution claims. The application policy decides "
+            "extra fields, approval or execution claims. Cite the exact matching container "
+            "waiting_reason or termination reason reference when present, plus restart_count "
+            "for repeated crashes. OOMKilled alone calls for investigation. "
+            "The application policy decides "
             "what action is allowed.\nIncident and bounded evidence previews (JSON data):\n"
             + json.dumps({"incident": identity, "evidence_catalog": evidence_catalog(context)},
                          ensure_ascii=True, allow_nan=False)

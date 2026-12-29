@@ -38,10 +38,17 @@ The legacy script entry point, `python observability/watcher/main.py`, also work
 | ERRORS_5XX_MIN_COUNT | 5 | Minimum HTTP 5xx count in the one-minute window |
 | ERRORS_5XX_RATIO | 0.10 | Minimum HTTP error fraction (10%) |
 
-Targets must be explicit, unique DNS labels. Existing `k8s/prometheus.yml`
-supplies namespace/service labels on its demo scrape configuration. Ensure
-your actual scrape targets have the correct workload labels; unlabeled metrics
-are treated as missing rather than assigned to a different application.
+Targets must be explicit, unique DNS labels.
+The standalone demo configuration in `k8s/prometheus.yml` uses pod discovery.
+Its matching service account in `k8s/prometheus.yaml` can read pods only in
+`default`. Use these together for a new demo installation. The discovery
+job checks namespace, app, container, port, phase and ReplicaSet controller
+and copies the pod name and UID from Kubernetes. Avoid duplicate jobs for
+the same workload. Existing Prometheus Operator installations can keep
+their ServiceMonitor. Check that namespace, service, job and pod match
+the deployment, with pod_uid from Kubernetes for identity checks.
+The [disposable lab](../lab/README.md) has separate manifests and never
+applies these demo files.
 
 ## Test from repository root
 

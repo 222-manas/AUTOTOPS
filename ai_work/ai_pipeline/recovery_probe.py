@@ -148,7 +148,7 @@ class PrometheusRecovery:
             labels[pod] = {k: v for k, v in metric.items() if k != "__name__"}
         return values, labels
 
-    def inspect(self, plan, pods, dispatch_at, evaluate_at):
+    def inspect(self, plan, pods, dispatch_at, evaluate_at, *, require_uid=False):
         _require(evaluate_at - max(dispatch_at, *(p["created_at"] for p in pods)) >= TRAFFIC_WINDOW,
                  "WaitingForPostDispatchTraffic")
         n, service = plan["namespace"], plan["service"]
@@ -159,9 +159,14 @@ class PrometheusRecovery:
         up = "up{" + selector + "}"
         all_http = 'http_requests_total{' + selector + ',status=~"[1-5][0-9][0-9]"}'
         ok_http = 'http_requests_total{' + selector + ',status=~"2[0-9][0-9]"}'
-        grouping = "by (namespace,service,pod)"
+        grouping = "by (namespace,service,pod,pod_uid)"
         def vector(query, aggregate=False):
-            return self._vector(query, evaluate_at, n, service, names, aggregate=aggregate)
+            values, labels = self._vector(query, evaluate_at, n, service, names, aggregate=aggregate)
+            for pod in pods:
+                metric = labels[pod["name"]]
+                if require_uid or "pod_uid" in metric:
+                    _require(metric.get("pod_uid") == pod["uid"], "PrometheusPodIdentityMismatch")
+            return values, labels
         health, health_labels = vector(up)
         scrape, scrape_labels = vector(f"timestamp({up})")
         _require(health_labels == scrape_labels and all(v == 1 for v in health.values()), "PrometheusTargetDownOrChanged")

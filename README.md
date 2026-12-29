@@ -2,6 +2,15 @@
 
 AutoTops combines Kubernetes observability, deterministic incident detection, and an AI-assisted incident-response pipeline.
 
+## V1 Part 12 — Failure testing
+
+Follow the [Windows lab runbook](lab/README.md) to create a disposable kind
+cluster with a private kubeconfig, isolated SQLite history and per-pod
+Prometheus discovery. The crash and memory exercises require separate typed
+confirmations. The lab verifies Ollama evidence, safe policy decisions and
+sustained self-recovery. The existing dashboard shows active failure types
+on matching pod UIDs. No live remediation is enabled.
+
 ## End-to-end workflow
 
 ```text

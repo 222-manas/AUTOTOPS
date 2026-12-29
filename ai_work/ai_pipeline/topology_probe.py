@@ -183,6 +183,8 @@ class TopologyPrometheus:
                     and (not workload or labels.get("service") == service)
                     and isinstance(point, list) and len(point) == 2
                     and type(point[0]) in (float, int) and abs(point[0] - at) <= .01 and isinstance(point[1], str))
+            if workload and "pod_uid" in labels:
+                checked(isinstance(names, dict) and labels["pod_uid"] == names[pod]["uid"])
             val = float(point[1])
             checked(numeric(val))
             results[pod] = val
@@ -206,7 +208,7 @@ class TopologyPrometheus:
         cpu = metric("container_cpu_usage_seconds_total", cadvisor)
         mem = metric("container_memory_working_set_bytes", cadvisor)
         up = metric("up", workload)
-        wgroup, cgroup = "by (namespace,service,pod)", "by (namespace,pod)"
+        wgroup, cgroup = "by (namespace,service,pod,pod_uid)", "by (namespace,pod)"
         pairs = (
             ("scrape_up", up, f"timestamp({up})", True, 0),
             ("http_rps", f"sum {wgroup} (rate({http}[2m]))", f"min {wgroup} (timestamp({http}))", True, 120),

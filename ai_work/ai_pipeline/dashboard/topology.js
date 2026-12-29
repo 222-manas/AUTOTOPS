@@ -155,7 +155,7 @@ export class TopologyView {
     parent.append(el("p","muted",overlay.count+" active incident"+(overlay.count===1?"":"s")+(overlay.count>5?" · showing latest 5":"")));
     const links=el("div","topo-incident-links");
     for(const item of overlay.incidents) {
-      const button=el("button","button secondary small",item.incident_id+" · "+caption(item.state));
+      const button=el("button","button secondary small",item.incident_id+" · "+item.failure_type+" · "+caption(item.state));
       button.type="button";button.addEventListener("click",()=>this.openIncident(item.incident_id));links.append(button);
     }
     parent.append(links);
@@ -245,7 +245,7 @@ export class TopologyView {
     const order=[...this.graph.nodes].sort((a,b)=>positions.get(a.id).z-positions.get(b.id).z);
     this.hits=[];
     for(const n of order){
-      const p=positions.get(n.id),selected=n.id===this.selected,active=this.overlay(n).count>0;
+      const p=positions.get(n.id),selected=n.id===this.selected,active=this.data.status==="live" && this.overlay(n).count>0;
       const color=COLORS[this.data.status==="live"?n.item.health:"unknown"]||COLORS.unknown;
       const pts=CORNERS.map(([x,y,z])=>project(n.x+x*n.size,n.y+y*n.size,n.z+z*n.size));
       const radius=Math.max(11,Math.max(...pts.map(q=>Math.max(Math.abs(q.x-p.x),Math.abs(q.y-p.y)))));
@@ -270,7 +270,10 @@ export class TopologyView {
         const max=width<480?12:19, name=n.item.name.length>max?n.item.name.slice(0,max-1)+"…":n.item.name;
         ctx.textAlign="center";ctx.font=(selected?"650 ":"500 ")+"10px system-ui,sans-serif";
         ctx.fillStyle=selected?"#effbff":"#bdd0e4";ctx.fillText(name,p.x,p.y+radius+12);
-        ctx.font="9px system-ui,sans-serif";ctx.fillStyle="#7f9bb5";ctx.fillText(KINDS[n.kind],p.x,p.y+radius+24);
+        ctx.font="9px system-ui,sans-serif";ctx.fillStyle=active?"#f275cf":"#7f9bb5";
+        const overlay=this.overlay(n);
+        const label=active ? overlay.incidents[0].failure_type+(overlay.count>1?" +"+(overlay.count-1):"") : KINDS[n.kind];
+        ctx.fillText(label,p.x,p.y+radius+24);
       }
     }
   }
