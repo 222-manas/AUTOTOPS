@@ -86,6 +86,8 @@ The backend does not start automatically with the other components.
 No API server is running publicly simply because this code was pushed.
 GET /health gives minimal process health, GET /ready checks access to the
 account schema, and /openapi.json exposes the machine-readable contract.
+The same-origin dashboard is available at /dashboard (also /). See the
+[dashboard guide](DASHBOARD_GUIDE.md) for the UI security and operation details.
 Swagger UI and ReDoc are disabled (no third-party browser scripts); use an
 OpenAPI client or these documented routes.
 
@@ -110,6 +112,7 @@ incident/account data. Requests with a body use UTF-8 JSON.
 | POST | /api/v1/auth/login | public (rate limited) |
 | GET | /api/v1/auth/me | all authenticated |
 | POST | /api/v1/auth/logout | all authenticated |
+| GET | /api/v1/overview | all authenticated |
 | GET | /api/v1/incidents | all authenticated |
 | GET | /api/v1/incidents/{incident_id} | all authenticated |
 | GET | /api/v1/incidents/{incident_id}/history | all authenticated |

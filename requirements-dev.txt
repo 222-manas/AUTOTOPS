@@ -7,3 +7,6 @@ jsonschema>=4.20,<5.0
 
 -r requirements-api.txt
 httpx>=0.27,<1.0
+
+# Browser-level dashboard smoke and authorization tests
+playwright>=1.51,<2.0

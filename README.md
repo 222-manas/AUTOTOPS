@@ -196,6 +196,19 @@ records; accounts are provisioned only by the trusted local database owner.
 See the [API guide](ai_work/ai_pipeline/API_GUIDE.md) for setup, role matrix,
 endpoint contract, local-only HTTP option and public deployment requirements.
 
+## Interactive operations dashboard (V1 Part 9)
+
+Open `http://127.0.0.1:8000/dashboard` after starting the secured API locally.
+The original dark control-room interface includes interactive CSS 3D lifecycle
+nodes, scoped live database counts, severity distribution, incident search and
+filters, evidence and proposal inspection, approval/rejection, execution and
+recovery status, and administrator audit history. It is responsive and uses
+no third-party scripts or external visual assets. The 3D view is an illustration
+of incident lifecycle states, not a real-time Kubernetes topology.
+
+See the [dashboard guide](ai_work/ai_pipeline/DASHBOARD_GUIDE.md) for
+installation, account provisioning, browser tests and safety boundaries.
+
 ## Demo deployment
 
 Review failure-simulation endpoints first; they intentionally disrupt the demo application.
@@ -217,6 +230,7 @@ The AI pipeline validates diagnoses and prepares approval-gated remediation hand
 ## Validation Results
 
 ### Automated Tests
+- V1 Part 9: local non-browser regression suite **429 passed** (50 Watcher + 379 AI/API tests, including three new dashboard API checks). Three real browser scenarios are configured in CI, with synthetic screenshots uploaded when available. The local execution workspace lacks a working browser binary, so browser validation requires the CI runner or an installed Chromium. No live cluster, real remediation, or public deployment was used.
 - V1 Part 8: local offline regression suite **426 passed** (50 Watcher + 376 AI pipeline tests, including 67 new API security cases). Includes real local Uvicorn smoke, Argon2id/password and opaque-session persistence, role/scope isolation, approval conflicts, revocation, strict input/transport checks and v6 migration. No live Kubernetes, Prometheus, Ollama or public TLS deployment used.
 - V1 Part 7: local offline regression suite **359 passed** (50 Watcher + 309 AI pipeline tests, including 73 new recovery cases). Includes read-only Kubernetes/Prometheus probes, fresh target/traffic evidence, persistent queue/leases, restart, timeout escalation, atomic resolution and hold release, and v5 migration. No live Kubernetes, Prometheus or Ollama service used.
 - V1 Part 6: local offline regression suite **286 passed** (50 Watcher + 236 AI pipeline tests, including 47 new controlled-execution cases). Includes persistent claims, approval revalidation, UID preconditions, server dry-run request construction, RBAC, PDB safeguards, concurrency and unknown outcomes. No live Kubernetes or Ollama service used.

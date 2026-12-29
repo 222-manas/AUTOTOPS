@@ -362,6 +362,26 @@ class ApiStoreMixin:
                                              and execution["status"] in ("CLAIMED", "DISPATCHING", "SUBMITTED", "UNKNOWN"))
         return result
 
+    def api_overview(self, token):
+        """Full workload aggregates, never counts derived from a partial page."""
+        with self._api_transaction(token) as (conn, user, _, now):
+            self._expire_reviews(conn, now, limit=None)
+            self._expire_executions(conn, now, limit=None)
+            self._expire_recoveries(conn, now)
+            scope = (user["namespace"], user["service"])
+            states = dict(conn.execute(
+                "SELECT state,COUNT(*) FROM incidents WHERE namespace=? AND service=? GROUP BY state",
+                scope).fetchall())
+            severities = dict(conn.execute(
+                "SELECT severity,COUNT(*) FROM incidents WHERE namespace=? AND service=? GROUP BY severity",
+                scope).fetchall())
+            holds = conn.execute("""
+                SELECT COUNT(*) FROM executions WHERE namespace=? AND service=?
+                AND released_at IS NULL AND status IN ('CLAIMED','DISPATCHING','SUBMITTED','UNKNOWN')
+            """, scope).fetchone()[0]
+            return {"total": sum(states.values()), "state_counts": states,
+                    "severity_counts": severities, "active_holds": holds}
+
     def api_list_incidents(self, token, *, state=None, limit=50, after=None):
         if type(limit) is not int or not 1 <= limit <= 100 or (after is not None and not _matches(INCIDENT_ID, after)):
             raise ApiProblem(422, "invalid_page")

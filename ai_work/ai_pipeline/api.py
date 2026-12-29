@@ -8,12 +8,13 @@ import logging
 import os
 import re
 import sqlite3
+from pathlib import Path as FilePath
 from typing import Annotated, Literal
 from urllib.parse import parse_qsl
 
 from fastapi import Depends, FastAPI, Path, Query, Request, Response
 from fastapi.exceptions import RequestValidationError
-from fastapi.responses import JSONResponse
+from fastapi.responses import FileResponse, JSONResponse
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, field_validator
 
@@ -23,6 +24,12 @@ from .incident_store import IncidentStore, STATES, default_db_path
 
 LOG = logging.getLogger("autotops.api")
 MAX_BODY = 16 * 1024
+DASHBOARD_DIR = FilePath(__file__).resolve().parent / "dashboard"
+DASHBOARD_CSP = (b"default-src 'none'; script-src 'self'; style-src 'self'; "
+                 b"connect-src 'self'; img-src 'self'; base-uri 'none'; "
+                 b"form-action 'self'; frame-ancestors 'none'; object-src 'none'")
+DASHBOARD_ASSETS = {"styles.css": "text/css", "app.js": "text/javascript",
+                    "api-client.js": "text/javascript"}
 HOST = re.compile(r"[a-zA-Z0-9](?:[a-zA-Z0-9.-]{0,251}[a-zA-Z0-9])?")
 BEARER = HTTPBearer(auto_error=False, description="Short-lived AutoTops opaque access token")
 IncidentId = Annotated[str, Path(pattern=r"^INC-[A-Za-z0-9-]{1,124}$", max_length=128)]
@@ -50,6 +57,8 @@ class BoundaryMiddleware:
                     b"x-frame-options": b"DENY", b"referrer-policy": b"no-referrer",
                     b"content-security-policy": b"default-src 'none'; frame-ancestors 'none'",
                 }
+                if scope.get("path") in ("/", "/dashboard") and message["status"] == 200:
+                    fixed[b"content-security-policy"] = DASHBOARD_CSP
                 if scope.get("scheme") == "https":
                     fixed[b"strict-transport-security"] = b"max-age=31536000"
                 message = dict(message, headers=[(k,v) for k,v in message.get("headers",[]) if k.lower() not in fixed] + list(fixed.items()))
@@ -276,6 +285,13 @@ class IncidentDetail(IncidentView):
     proposal: ProposalView | None
 
 
+class OverviewView(BaseModel):
+    total: int
+    state_counts: dict[str, int]
+    severity_counts: dict[str, int]
+    active_holds: int
+
+
 class IncidentPage(BaseModel):
     items: list[IncidentView]
     next_cursor: str | None
@@ -349,6 +365,21 @@ def create_app(*, store=None, hosts=None, allow_loopback_http=None):
     async def database_error(request: Request, exc: sqlite3.Error):
         LOG.warning("API database unavailable")
         return JSONResponse({"detail":"service_unavailable"}, status_code=503)
+
+    @app.get("/", include_in_schema=False)
+    @app.get("/dashboard", include_in_schema=False)
+    def dashboard():
+        return FileResponse(DASHBOARD_DIR / "index.html", media_type="text/html")
+
+    @app.get("/dashboard/assets/{asset}", include_in_schema=False)
+    def dashboard_asset(asset: str):
+        if asset not in DASHBOARD_ASSETS:
+            raise ApiProblem(404, "asset_not_found")
+        return FileResponse(DASHBOARD_DIR / asset, media_type=DASHBOARD_ASSETS[asset])
+
+    @app.get("/api/v1/overview", response_model=OverviewView, tags=["incidents"])
+    def overview(token: Access):
+        return store.api_overview(token)
 
     @app.get("/health", tags=["system"])
     def health():
