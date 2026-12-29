@@ -9,7 +9,8 @@ This component consumes durable incidents or normalized incident JSON from the o
 - `incident_loader.py` — loads and validates the shared incident JSON contract.
 - `diagnoser/` — diagnostic context, exact evidence references, mock/Ollama diagnosis, and strict output validation.
 - `fixer/` — deterministic remediation policy, legacy approval manager, dry-run execution handoff, and the restricted Kubernetes adapter. See [policy guide](REMEDIATION_POLICY.md).
-- `recovery/` — recovery-result validation.
+- `recovery/` — legacy synthetic recovery-result validation.
+- `recovery_store.py`, `recovery_worker.py`, `recovery_probe.py`, `recovery_task.py` — persistent automatic read-only recovery verification and safe workload hold release. See [recovery monitoring](RECOVERY_MONITORING.md).
 - `reporter/` — incident report generation.
 - `analysis_worker.py` / `analysis_task.py` — durable automatic background analysis, deadline isolation, bounded retries and restart recovery. See [worker guide](ANALYSIS_WORKER.md).
 - `runner.py` — CLI entry point that processes a Watcher incident into a validated diagnosis and proposed remediation.

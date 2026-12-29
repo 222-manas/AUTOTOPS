@@ -142,7 +142,8 @@ v3 approval-pending records, a current policy-valid result receives a review
 with its original analysis completion timestamp; older-than-one-hour reviews
 expire, not restart their clock. Policy-invalid prior results are escalated
 without deleting the result. Existing older versions reject schema v4. Part 6 upgrades to v5, preserving
-review decisions and their original deadlines.
+review decisions and their original deadlines. Part 7 schema v6 preserves
+these records while adding recovery monitoring and outcome verification.
 
 Offline suites cover wrong credentials/scope, no raw credential exposure,
 forged fingerprints, duplicate and concurrent decisions, expiry at exact

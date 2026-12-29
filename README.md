@@ -166,6 +166,25 @@ See the [controlled remediation guide](ai_work/ai_pipeline/CONTROLLED_REMEDIATIO
 for the CLI, scoped RBAC, requirements, audit, migration and recovery limits.
 The existing demo deployment is not opted in and remains unchanged.
 
+## Automatic recovery verification (V1 Part 7)
+
+A separate read-only background worker automatically claims persisted
+SUBMITTED/UNKNOWN execution recoveries. It verifies the original pod is gone,
+the exact workload and replacement are healthy, and fresh per-pod Prometheus
+scrapes and HTTP success counters satisfy a post-replacement traffic window.
+Three consecutive healthy checks atomically resolve the incident and release
+only its workload hold; timeout or unclear recovery escalates without
+unlocking or replaying remediation. Start the worker with the original execution
+context and matching Prometheus endpoint:
+
+```powershell
+python -m ai_work.ai_pipeline.recovery_worker --context YOUR_CONTEXT --prom-url http://localhost:9090
+```
+
+See the [recovery monitoring guide](ai_work/ai_pipeline/RECOVERY_MONITORING.md)
+for schema v6 migration, telemetry prerequisites, read-only RBAC, audit,
+defaults and production limitations.
+
 ## Demo deployment
 
 Review failure-simulation endpoints first; they intentionally disrupt the demo application.
@@ -182,11 +201,12 @@ Install and configure Prometheus, Grafana, and Loki before starting the Watcher.
 
 ## Execution boundary
 
-The AI pipeline validates diagnoses and prepares approval-gated remediation handoffs. Part 6 adds a separate controlled executor; no Watcher, worker or legacy dry-run demo executes remediation automatically. Automated tests simulate Kubernetes execution and recovery; they do **not** demonstrate that real Kubernetes resources were remediated. Accepted eviction is not verified recovery, and public production deployment requires additional controls.
+The AI pipeline validates diagnoses and prepares approval-gated remediation handoffs. Part 6 adds a separate controlled executor; no Watcher, worker or legacy dry-run demo executes remediation automatically. Automated tests simulate Kubernetes execution and recovery; they do **not** demonstrate that real Kubernetes resources were remediated. Accepted eviction is not verified recovery. Part 7 independently verifies recovery and releases a workload hold only after repeated healthy evidence. Public production deployment requires additional controls.
 
 ## Validation Results
 
 ### Automated Tests
+- V1 Part 7: local offline regression suite **359 passed** (50 Watcher + 309 AI pipeline tests, including 73 new recovery cases). Includes read-only Kubernetes/Prometheus probes, fresh target/traffic evidence, persistent queue/leases, restart, timeout escalation, atomic resolution and hold release, and v5 migration. No live Kubernetes, Prometheus or Ollama service used.
 - V1 Part 6: local offline regression suite **286 passed** (50 Watcher + 236 AI pipeline tests, including 47 new controlled-execution cases). Includes persistent claims, approval revalidation, UID preconditions, server dry-run request construction, RBAC, PDB safeguards, concurrency and unknown outcomes. No live Kubernetes or Ollama service used.
 - V1 Part 5: local offline regression suite **239 passed** (50 Watcher + 189 AI pipeline/storage/worker/policy/approval tests). Includes scoped credentials, persistent approvals/rejections, concurrent decisions, expiry, revocation, digest tampering, CLI subprocesses and v3 upgrade. No live Kubernetes or Ollama service used.
 - V1 Part 4: local offline regression suite **207 passed** (50 Watcher + 157 AI pipeline/storage/worker/policy tests). Includes mocked Ollama HTTP, strict model output validation, proposal tampering, policy gates and upgrade from pre-policy DB. Live Ollama and Kubernetes were not used.

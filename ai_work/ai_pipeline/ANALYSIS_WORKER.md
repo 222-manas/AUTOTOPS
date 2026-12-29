@@ -22,9 +22,9 @@ flowchart TD
 ## Start the pipeline (PowerShell)
 
 Install dependencies in the same Python environment before running the processes.
-Before upgrading from Parts 2–5, stop **all** old Watcher/worker/CLI processes
+Before upgrading from Parts 2–6, stop **all** old Watcher/worker/CLI processes
 and back up the database using SQLite's backup API or a consistent snapshot.
-The current version upgrades recognized schema-v1/v2/v3/v4 databases to schema v5.
+The current version upgrades recognized schema-v1/v2/v3/v4/v5 databases to schema v6.
 It adds any missing retry fields and preserves snapshots, existing history, active
 leases and signal cooldowns. Pre-policy approval-pending results are retained but
 escalated for manual review. Policy-validated prior results receive reviews with
@@ -97,7 +97,8 @@ On Windows, process-manager termination may be forcible. No daemon/service
 installation, distributed queue, automatic notification, or public approval
 endpoint is included yet. Scoped local reviewer decisions are available in Part 5. Part 6 adds a separate
 [opt-in executor](CONTROLLED_REMEDIATION.md); the worker reconciles execution
-lease expiry but never dispatches remediation.
+lease and recovery deadline expiry but never dispatches remediation. Part 7
+provides a separate [read-only recovery worker](RECOVERY_MONITORING.md).
 
 Inspect persisted progress:
 

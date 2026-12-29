@@ -49,7 +49,7 @@ The executor does not promise exactly-once Kubernetes side effects.
 
 Install project requirements and use the same private SQLite database as the
 Watcher/worker. Stop all old processes and back up the database before
-upgrading to schema v5. See [human approval](HUMAN_APPROVAL.md) for reviewing
+upgrading (current schema v6). See [human approval](HUMAN_APPROVAL.md) for reviewing
 and approving. Never manually edit the approval or execution tables.
 
 The demo Deployment currently has one replica and is not opted in, so it
@@ -127,15 +127,17 @@ Eviction cannot recreate the exact old pod; there is no pretend rollback.
 No Deployment configuration or revision is mutated. The pre-action baseline,
 PDB, healthy sibling checks, and durable workload hold limit blast radius.
 The controller is responsible for reconciliation. SUBMITTED and UNKNOWN
-retain the workload hold until a future independently verified recovery
-workflow; there is no automatic release or manual bypass command in Part 6.
+retain the workload hold until the separate Part 7
+[recovery worker](RECOVERY_MONITORING.md) verifies sustained recovery. There
+is no manual bypass or automatic rollback command. A failed or timed-out
+recovery keeps the hold.
 Inspect the Kubernetes workload and audit history if an outcome is uncertain.
 Do not delete the DB or edit its rows to force a retry.
 
 Part 6 is deliberately single-host and trusted-operator. The SQLite owner,
 local credentials and OS processes are trusted. The tests simulate API
 responses and failure modes, including the real Python client request
-construction; no live cluster was mutated or live LLM used. Actual replacement
-health, telemetry-based verification, safe hold release, admission policy,
+construction; no live cluster was mutated or live LLM used. Part 7 implements replacement health and telemetry-based verification and
+safe hold release, tested offline. Live cluster validation, admission policy,
 public user authentication/authorization and deployment security testing
 remain before public production use.

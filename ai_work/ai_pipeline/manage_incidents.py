@@ -84,6 +84,9 @@ def main(argv=None):
     cmd.add_argument("--limit", type=int, default=100)
     sub.add_parser("expire-reviews")
     sub.add_parser("expire-executions")
+    sub.add_parser("expire-recoveries")
+    cmd = sub.add_parser("recovery-history")
+    cmd.add_argument("incident_id")
     cmd = sub.add_parser("execution-history")
     cmd.add_argument("incident_id")
     cmd = sub.add_parser("export-pending")
@@ -134,6 +137,10 @@ def main(argv=None):
             result = {"expired": store.expire_reviews()}
         elif args.command == "expire-executions":
             result = {"expired": store.expire_executions()}
+        elif args.command == "expire-recoveries":
+            result = {"expired": store.expire_recoveries()}
+        elif args.command == "recovery-history":
+            result = store.recovery_history(args.incident_id)
         elif args.command == "execution-history":
             result = store.execution_history(args.incident_id)
         elif args.command == "review":

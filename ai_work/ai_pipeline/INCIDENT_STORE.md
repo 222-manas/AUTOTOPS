@@ -1,11 +1,12 @@
-# V1 Parts 2–6 — Durable incident storage and lifecycle
+# V1 Parts 2–7 — Durable incident storage and lifecycle
 
 This increment adds a local SQLite database using Python's standard library.
 It does not introduce a server database or web API. The existing
 JSON runner and manual store CLI remain available. Part 3 adds the separate
 [automatic background worker](ANALYSIS_WORKER.md); Part 5 adds persistent scoped
 [human reviews](HUMAN_APPROVAL.md); Part 6 adds a separate
-[controlled executor](CONTROLLED_REMEDIATION.md).
+[controlled executor](CONTROLLED_REMEDIATION.md); Part 7 adds a read-only
+[recovery worker](RECOVERY_MONITORING.md).
 
 ## Source of truth
 
@@ -19,6 +20,8 @@ JSON runner and manual store CLI remain available. Part 3 adds the separate
 | review_attempts | Authorized and denied review operations (no token material) |
 | executions | Single durable claim per incident/pod UID, workload hold, baseline and outcome |
 | execution_events | Append-only execution and preview history |
+| recoveries | Persistent recovery queue, deadline, fenced lease, observations and outcome |
+| recovery_events | Append-only recovery audit history |
 
 New incident insertion, signal suppression, and initial history are one
 transaction. Concurrent detection attempts for the same signal/cooldown
@@ -64,6 +67,10 @@ stateDiagram-v2
     EXECUTING --> EXECUTION_SUBMITTED: eviction accepted
     EXECUTING --> EXECUTION_FAILED: definitive refusal
     EXECUTING --> EXECUTION_UNKNOWN: uncertain outcome
+    EXECUTION_SUBMITTED --> RESOLVED: verified sustained recovery
+    EXECUTION_UNKNOWN --> RESOLVED: verified sustained recovery
+    EXECUTION_SUBMITTED --> RECOVERY_ESCALATED: timeout
+    EXECUTION_UNKNOWN --> RECOVERY_ESCALATED: timeout
 ```
 
 A claim contains an opaque token and an expiration time (300 seconds by default).
@@ -84,11 +91,15 @@ databases; pre-policy legacy approval-pending records are escalated with their
 old analysis preserved. Part 5 permits authorized APPROVED/REJECTED decisions
 with deadlines. Part 6 schema v5 preserves these reviews and adds durable
 execution states, claim deadlines and audit history. An accepted eviction is
-not recovery or resolution. See
+not recovery or resolution. Part 7 schema v6 schedules durable recovery after
+SUBMITTED or UNKNOWN without changing original execution outcomes. Verification
+resolves and releases the workload hold atomically; timeout escalates and
+retains the hold. See
 [scoped human reviews](HUMAN_APPROVAL.md) for authorization and migration.
 Escalation is a local administrative record, not a notification or a fix.
 See [controlled remediation](CONTROLLED_REMEDIATION.md) for execution claims,
-expiry reconciliation and workload holds.
+expiry reconciliation and workload holds. See [recovery monitoring](RECOVERY_MONITORING.md)
+for the read-only verifier and lock release criteria.
 
 ## Configure and operate (PowerShell)
 

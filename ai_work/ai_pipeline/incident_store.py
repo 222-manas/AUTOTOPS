@@ -2,7 +2,7 @@
 
 SQLite is the source of truth. Detection and deduplication are committed in the
 same transaction. JSON exports are an asynchronous, retryable compatibility
-projection. Reviews are durable decisions only; no infrastructure execution or recovery.
+projection. Review, execution, and recovery evidence are persisted independently.
 """
 import json
 import logging
@@ -20,6 +20,7 @@ from jsonschema import ValidationError, validate
 
 from ai_work.ai_pipeline.approval_store import ApprovalStoreMixin
 from ai_work.ai_pipeline.execution_store import ExecutionStoreMixin
+from ai_work.ai_pipeline.recovery_store import RecoveryStoreMixin
 
 from ai_work.ai_pipeline.fixer.proposal import POLICY_VERSION, RemediationProposal
 
@@ -31,7 +32,9 @@ PROPOSAL_SCHEMA = json.loads((SCHEMAS / "remediation.json").read_text(encoding="
 STATES = ("DETECTED", "ANALYZING", "ANALYSIS_FAILED", "AWAITING_HUMAN_APPROVAL",
           "APPROVED", "REJECTED", "APPROVAL_EXPIRED", "ESCALATED", "EXECUTING",
           "EXECUTION_SUBMITTED", "EXECUTION_FAILED", "EXECUTION_UNKNOWN", "EXECUTION_BLOCKED")
-VERSION = 5
+V5_STATES = STATES
+STATES = V5_STATES + ("RESOLVED", "RECOVERY_ESCALATED")
+VERSION = 6
 APPLICATION_ID = 0x41544F50  # "ATOP"
 LOG = logging.getLogger("autotops.incident_store")
 
@@ -115,7 +118,7 @@ class RetryPolicy:
         return min(self.max_backoff, self.base_backoff * 2 ** max(0, attempts - 1))
 
 
-class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin):
+class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin, RecoveryStoreMixin):
     def __init__(self, path, *, clock=time.time):
         self.path = Path(path)
         self.clock = clock
@@ -156,14 +159,16 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin):
             app_id = conn.execute("PRAGMA application_id").fetchone()[0]
             if version == VERSION and app_id == APPLICATION_ID:
                 return
-            if version in (1, 2, 3, 4) and app_id == APPLICATION_ID:
+            if version in (1, 2, 3, 4, 5) and app_id == APPLICATION_ID:
                 if version == 1:
                     self._migrate_v2(conn)
                 if version <= 2:
                     self._migrate_v3(conn)
                 if version <= 3:
                     self._migrate_v4(conn)
-                self._migrate_v5(conn)
+                if version <= 4:
+                    self._migrate_v5(conn)
+                self._migrate_v6(conn)
                 return
             if version != 0 or app_id != 0:
                 raise RuntimeError("Not a supported AutoTops incident database.")
@@ -227,6 +232,7 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin):
             self._migrate_v3(conn)
             self._migrate_v4(conn)
             self._migrate_v5(conn)
+            self._migrate_v6(conn)
         # If another process opened the just-initialized database, WAL setup can
         # briefly be busy. SQLite rollback-journal transactions remain durable.
         try:
@@ -312,10 +318,22 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin):
         conn.execute("PRAGMA user_version=4")
 
     def _migrate_v5(self, conn):
-        self._rebuild_incidents(conn, STATES)
+        self._rebuild_incidents(conn, V5_STATES)
         self._create_execution_schema(conn)
         if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise RuntimeError("Foreign key integrity check failed during execution migration.")
+        conn.execute("PRAGMA user_version=5")
+
+    def _migrate_v6(self, conn):
+        self._rebuild_incidents(conn, STATES)
+        self._create_recovery_schema(conn)
+        now = self.clock()
+        for row in conn.execute("SELECT * FROM executions WHERE status IN ('SUBMITTED','UNKNOWN')").fetchall():
+            self._enqueue_recovery(conn, row, now)
+        self._expire_executions(conn, now, limit=None)
+        self._expire_recoveries(conn, now)
+        if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise RuntimeError("Foreign key integrity check failed during recovery migration.")
         conn.execute(f"PRAGMA user_version={VERSION}")
 
     @staticmethod
@@ -452,10 +470,12 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin):
         with self._connection(write=True) as conn:
             self._expire_reviews(conn, self.clock(), incident_id=incident_id)
             self._expire_executions(conn, self.clock(), incident_id=incident_id)
+            self._expire_recoveries(conn, self.clock(), incident_id=incident_id)
             record = self._record(self._row(conn, incident_id))
             review = self._review_row(conn, incident_id)
             record["review"] = dict(review) if review is not None else None
             record["execution"] = self._execution_record(self._execution_row(conn, incident_id))
+            record["recovery"] = self._recovery_record(self._recovery_row(conn, incident_id))
             return record
 
     def list(self, *, state=None, limit=100):
@@ -466,14 +486,17 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin):
         with self._connection(write=True) as conn:
             self._expire_reviews(conn, self.clock(), limit=None)
             self._expire_executions(conn, self.clock(), limit=None)
+            self._expire_recoveries(conn, self.clock())
             rows = conn.execute("""
                 SELECT i.incident_id,i.namespace,i.service,i.failure_type,i.severity,i.state,
                        i.created_at,i.updated_at,i.exported_at,i.export_attempts,i.last_export_error,
                        i.attempts,i.lease_expires_at,i.next_attempt_at,i.last_analysis_error,
                        r.proposal_digest,r.review_expires_at,r.decision,r.reviewer_id,
-                       r.decided_at,r.approval_expires_at,e.status AS execution_status,e.outcome_code
+                       r.decided_at,r.approval_expires_at,e.status AS execution_status,e.outcome_code,e.released_at,
+                       v.status AS recovery_status,v.deadline AS recovery_deadline,v.healthy_streak
                 FROM incidents i LEFT JOIN incident_reviews r USING(incident_id)
                 LEFT JOIN executions e USING(incident_id)
+                LEFT JOIN recoveries v USING(incident_id)
                 WHERE (? IS NULL OR i.state=?)
                 ORDER BY i.created_at,i.incident_id LIMIT ?
             """, (state, state, limit)).fetchall()
@@ -483,6 +506,7 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin):
         with self._connection(write=True) as conn:
             self._expire_reviews(conn, self.clock(), incident_id=incident_id)
             self._expire_executions(conn, self.clock(), incident_id=incident_id)
+            self._expire_recoveries(conn, self.clock(), incident_id=incident_id)
             self._row(conn, incident_id)
             rows = conn.execute("""
                 SELECT sequence,from_state,to_state,changed_at,detail
@@ -557,6 +581,7 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin):
             now = self.clock()
             self._expire_reviews(conn, now)
             self._expire_executions(conn, now)
+            self._expire_recoveries(conn, now)
             # Process a bounded number per poll, keeping writer transactions short.
             abandoned = conn.execute("""
                 SELECT * FROM incidents WHERE state='ANALYZING' AND lease_expires_at<=?

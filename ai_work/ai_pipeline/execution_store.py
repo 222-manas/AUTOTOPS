@@ -177,7 +177,7 @@ class ExecutionStoreMixin:
                     raise ExecutionDenied("Insufficient remaining approval validity.")
                 if conn.execute("""
                     SELECT 1 FROM executions WHERE incident_id=? OR pod_uid=? OR
-                    (namespace=? AND service=? AND status IN ('CLAIMED','DISPATCHING','SUBMITTED','UNKNOWN'))
+                    (namespace=? AND service=? AND released_at IS NULL AND status IN ('CLAIMED','DISPATCHING','SUBMITTED','UNKNOWN'))
                 """, (incident_id, target.pod_uid, namespace, service)).fetchone():
                     raise ExecutionDenied("Duplicate pod/incident or unresolved workload execution.")
                 token = secrets.token_urlsafe(32)
@@ -327,6 +327,8 @@ class ExecutionStoreMixin:
                           {"event": "execution_" + status.lower(), "code": code,
                            "proposal_digest": row["proposal_digest"]})
         self._execution_event(conn, row["incident_id"], "LIVE", status.lower(), now, {"code": code})
+        if status in ("SUBMITTED", "UNKNOWN"):
+            self._enqueue_recovery(conn, self._execution_row(conn, row["incident_id"]), now)
 
     def finish_execution(self, claim, status, code):
         """Commit a terminal outcome; a lost/stale claim cannot change history."""
