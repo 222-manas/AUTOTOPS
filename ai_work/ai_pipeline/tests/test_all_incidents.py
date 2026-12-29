@@ -1,3 +1,4 @@
+import pytest
 from pathlib import Path
 
 from ai_work.ai_pipeline.incident_loader import IncidentLoader
@@ -15,7 +16,7 @@ EXAMPLES = [
             / "incident-CrashLoopBackOff.json"
         ),
         "CrashLoopBackOff",
-        "restart",
+        "investigate",
     ),
     (
         str(
@@ -33,11 +34,12 @@ EXAMPLES = [
             / "incident-OOMKilled.json"
         ),
         "OOMKilled",
-        "scale",
+        "investigate",
     ),
 ]
 
 
+@pytest.mark.usefixtures("ollama_transport")
 def test_all_incidents():
     loader = IncidentLoader()
     context_builder = DiagnosticContext()
@@ -58,7 +60,7 @@ def test_all_incidents():
 
         context = context_builder.build(incident)
         diagnosis = diagnoser.diagnose(context)
-        validator.validate(diagnosis)
+        validator.validate(diagnosis, incident)
 
         assert diagnosis["incident_id"] == incident["incident_id"]
         assert isinstance(diagnosis["root_cause"], str)

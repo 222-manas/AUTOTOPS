@@ -1,0 +1,261 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <meta name="description" content="AutoTops incident response control room">
+  <title>AutoTops | Operations console</title>
+  <link rel="stylesheet" href="/dashboard/assets/styles.css">
+  <script type="module" src="/dashboard/assets/app.js"></script>
+</head>
+<body>
+  <a class="skip-link" href="#main-content">Skip to main content</a>
+  <section id="login-view" class="login-view" aria-label="Sign in">
+    <div class="login-art">
+      <a class="brand login-brand" href="/" aria-label="AutoTops home">
+        <span class="brand-symbol" aria-hidden="true"><span></span><span></span><span></span></span>
+        <span>Auto<span class="brand-accent">Tops</span></span>
+      </a>
+      <div class="login-scene" aria-hidden="true">
+        <div class="orbit orbit-one"></div><div class="orbit orbit-two"></div>
+        <div class="scene-grid"></div>
+        <div class="scene-cube scene-cube-main">
+          <span class="face top"></span><span class="face front"></span><span class="face side"></span>
+          <span class="face left"></span><span class="face back"></span><span class="face bottom"></span>
+        </div>
+        <div class="scene-cube scene-cube-small cube-a">
+          <span class="face top"></span><span class="face front"></span><span class="face side"></span>
+          <span class="face left"></span><span class="face back"></span><span class="face bottom"></span>
+        </div>
+        <div class="scene-cube scene-cube-small cube-b">
+          <span class="face top"></span><span class="face front"></span><span class="face side"></span>
+          <span class="face left"></span><span class="face back"></span><span class="face bottom"></span>
+        </div>
+        <div class="scene-cube scene-cube-small cube-c">
+          <span class="face top"></span><span class="face front"></span><span class="face side"></span>
+          <span class="face left"></span><span class="face back"></span><span class="face bottom"></span>
+        </div>
+        <span class="scene-label label-one">DETECT</span>
+        <span class="scene-label label-two">RESPOND</span>
+        <span class="scene-label label-three">VERIFY</span>
+      </div>
+      <div class="login-message">
+        <h1>From incident<br>to resolution.</h1>
+        <p>Observe your workload, review AI-assisted recommendations, and track verified recovery in one control room.</p>
+      </div>
+    </div>
+    <div class="login-panel">
+      <div class="login-content">
+        <span class="eyebrow">AUTOTOPS CONTROL ROOM</span>
+        <h2>Sign in</h2>
+        <p class="muted">Use the account provisioned for your workload.</p>
+        <form id="login-form" method="post" action="/api/v1/auth/login" autocomplete="on">
+          <label for="username">Username</label>
+          <input id="username" name="username" placeholder="Your username" required maxlength="48" autocomplete="username" autocapitalize="none" spellcheck="false" pattern="[a-z0-9][a-z0-9_.\-]{2,47}">
+          <label for="password">Password</label>
+          <div class="password-field">
+            <input id="password" name="password" type="password" placeholder="Your password" required maxlength="128" autocomplete="current-password">
+            <button id="password-toggle" class="text-button" type="button" aria-pressed="false">Show</button>
+          </div>
+          <div id="login-message" class="notice" role="alert" hidden></div>
+          <button id="login-submit" class="button primary login-submit" type="submit">Sign in <span aria-hidden="true">→</span></button>
+        </form>
+        <div class="login-security"><span class="lock-symbol" aria-hidden="true"></span><span>Scoped access · Sessions kept in memory</span></div>
+      </div>
+      <span class="login-footer">AutoTops V1</span>
+    </div>
+  </section>
+
+  <div id="console-view" class="console-shell" hidden>
+    <aside class="sidebar" id="sidebar">
+      <a class="brand" href="/" aria-label="AutoTops home">
+        <span class="brand-symbol" aria-hidden="true"><span></span><span></span><span></span></span>
+        <span>Auto<span class="brand-accent">Tops</span></span>
+      </a>
+      <div class="sidebar-main">
+        <span class="nav-heading">WORKSPACE</span>
+        <nav aria-label="Workspace">
+          <button class="nav-link active" type="button" data-view="overview" aria-current="page"><span class="nav-icon grid-icon" aria-hidden="true"></span>Overview</button>
+          <button class="nav-link" type="button" data-view="topology"><span class="brand-symbol topology-icon" aria-hidden="true"><span></span><span></span><span></span></span>Cluster topology</button>
+          <button class="nav-link" type="button" data-view="incidents"><span class="nav-icon pulse-icon" aria-hidden="true"></span>Incidents</button>
+          <button class="nav-link" type="button" data-view="review"><span class="nav-icon check-icon" aria-hidden="true"></span>Review queue<span id="nav-review-count" class="nav-count" hidden></span></button>
+          <button class="nav-link" type="button" data-view="recovery"><span class="nav-icon recovery-icon" aria-hidden="true"></span>Execution &amp; recovery</button>
+          <button class="nav-link" type="button" data-view="audit" id="audit-nav" hidden><span class="nav-icon audit-icon" aria-hidden="true"></span>Audit history</button>
+        </nav>
+      </div>
+      <div class="sidebar-bottom">
+        <div class="workspace-card">
+          <div class="workspace-icon" aria-hidden="true">K</div>
+          <div class="workspace-copy"><span>WORKLOAD SCOPE</span><strong id="scope-service">—</strong><small id="scope-namespace">—</small></div>
+        </div>
+        <div class="user-card">
+          <div id="user-avatar" class="avatar" aria-hidden="true">—</div>
+          <div class="user-copy"><strong id="user-name">—</strong><small id="user-role">—</small></div>
+          <button type="button" id="logout" class="icon-button" aria-label="Sign out" title="Sign out"><span aria-hidden="true">↗</span></button>
+        </div>
+      </div>
+    </aside>
+
+    <main id="main-content" class="main-content">
+      <header class="topbar">
+        <div class="header-title">
+          <button id="mobile-menu" class="icon-button mobile-menu" aria-expanded="false" aria-controls="sidebar" aria-label="Toggle navigation" type="button">☰</button>
+          <div><span class="eyebrow header-eyebrow">AUTOTOPS / OPERATIONS</span><h1 id="page-title">Operations overview</h1></div>
+        </div>
+        <div class="header-actions">
+          <span class="connection" id="connection"><span class="connection-dot"></span><span id="connection-label">Connecting</span></span>
+          <button id="refresh" type="button" class="button secondary"><span aria-hidden="true">↻</span> Refresh</button>
+        </div>
+      </header>
+
+      <div id="app-notice" class="notice app-notice" role="alert" hidden></div>
+
+      <section id="overview-view" aria-label="Overview">
+        <div class="section-title overview-title">
+          <div><h2>Workload overview</h2><p id="overview-caption" class="muted">Current incident lifecycle across your assigned service.</p></div>
+          <span class="updated"><span class="subtle-dot"></span><span id="updated-at">Waiting for data</span></span>
+        </div>
+        <div class="stats-grid" aria-label="Incident metrics">
+          <button class="metric metric-blue" type="button" data-filter="" aria-label="View all incidents">
+            <div class="metric-header"><span>Total incidents</span><span class="metric-symbol" aria-hidden="true">◫</span></div>
+            <strong id="total-count">—</strong><div class="metric-footer"><span class="mini-bar"></span><span>All recorded incidents</span></div>
+          </button>
+          <button class="metric metric-amber" type="button" data-filter="AWAITING_HUMAN_APPROVAL">
+            <div class="metric-header"><span>Awaiting review</span><span class="metric-symbol" aria-hidden="true">◇</span></div>
+            <strong id="review-count">—</strong><div class="metric-footer"><span class="mini-bar"></span><span>Needs human decision</span></div>
+          </button>
+          <button class="metric metric-purple" type="button" data-view="recovery">
+            <div class="metric-header"><span>Active workload holds</span><span class="metric-symbol" aria-hidden="true">⌾</span></div>
+            <strong id="holds-count">—</strong><div class="metric-footer"><span class="mini-bar"></span><span>Inspect execution &amp; recovery</span></div>
+          </button>
+          <button class="metric metric-green" type="button" data-filter="RESOLVED">
+            <div class="metric-header"><span>Resolved</span><span class="metric-symbol" aria-hidden="true">✓</span></div>
+            <strong id="resolved-count">—</strong><div class="metric-footer"><span class="mini-bar"></span><span>Verified incident recovery</span></div>
+          </button>
+        </div>
+        <div class="overview-grid">
+          <section class="panel topology-panel" aria-labelledby="topology-title">
+            <div class="panel-heading"><div><h2 id="topology-title">Incident response flow</h2><p class="muted">Explore each stage of the protected lifecycle</p></div><span class="compact-tag"><span class="subtle-dot"></span>Stored counts</span></div>
+            <div class="topology">
+              <div class="topology-grid" aria-hidden="true"></div>
+              <div class="topology-track" aria-hidden="true"></div>
+              <button class="node node-detect" data-filter="DETECTED" type="button">
+                <span class="node-count" id="stage-detection">—</span>
+                <span class="cube-scene" aria-hidden="true"><span class="cube"><span class="face top"></span><span class="face front"></span><span class="face side"></span><span class="face bottom"></span><span class="face back"></span><span class="face left"></span></span></span>
+                <span class="node-name">Detection &amp; AI</span><span class="node-subtitle">Detected</span>
+              </button>
+              <button class="node node-review" data-filter="AWAITING_HUMAN_APPROVAL" type="button">
+                <span class="node-count" id="stage-review">—</span>
+                <span class="cube-scene" aria-hidden="true"><span class="cube"><span class="face top"></span><span class="face front"></span><span class="face side"></span><span class="face bottom"></span><span class="face back"></span><span class="face left"></span></span></span>
+                <span class="node-name">Human review</span><span class="node-subtitle">Awaiting approval</span>
+              </button>
+              <button class="node node-execute" data-filter="EXECUTION_SUBMITTED" type="button">
+                <span class="node-count" id="stage-execution">—</span>
+                <span class="cube-scene" aria-hidden="true"><span class="cube"><span class="face top"></span><span class="face front"></span><span class="face side"></span><span class="face bottom"></span><span class="face back"></span><span class="face left"></span></span></span>
+                <span class="node-name">Remediation</span><span class="node-subtitle">Submitted</span>
+              </button>
+              <button class="node node-recovery" data-filter="RESOLVED" type="button">
+                <span class="node-count" id="stage-recovery">—</span>
+                <span class="cube-scene" aria-hidden="true"><span class="cube"><span class="face top"></span><span class="face front"></span><span class="face side"></span><span class="face bottom"></span><span class="face back"></span><span class="face left"></span></span></span>
+                <span class="node-name">Recovery</span><span class="node-subtitle">Resolved</span>
+              </button>
+            </div>
+            <div class="topology-footer"><span class="subtle-dot"></span><span>Counts reflect stored incidents, not live cluster topology.</span></div>
+          </section>
+          <section class="panel distribution-panel" aria-labelledby="distribution-title">
+            <div class="panel-heading"><div><h2 id="distribution-title">Incident severity</h2><p class="muted">All incidents in scope</p></div><span class="distribution-symbol" aria-hidden="true">▥</span></div>
+            <div id="severity-bars" class="severity-bars" aria-live="polite"></div>
+            <div class="distribution-foot"><div><span class="muted">Recovery escalations</span><strong id="escalated-count">—</strong></div><button type="button" data-filter="RECOVERY_ESCALATED" class="text-button">Review recovery failures →</button></div>
+          </section>
+        </div>
+      </section>
+
+      <section id="topology-view" hidden aria-labelledby="topology-view-title">
+        <div class="section-title">
+          <div><h2 id="topology-view-title">Workload topology</h2><p class="muted">Live Kubernetes resources and incident overlays within your assigned namespace and service.</p></div>
+          <span class="badge blue" id="topology-status" role="status">Waiting for collector</span>
+        </div>
+        <div class="topology-stats" aria-label="Topology metrics">
+          <div class="topology-stat"><span>Pods observed</span><strong id="topo-pods">—</strong></div>
+          <div class="topology-stat"><span>Ready pods</span><strong id="topo-ready">—</strong></div>
+          <div class="topology-stat"><span>Active incidents</span><strong id="topo-incidents">—</strong></div>
+          <div class="topology-stat"><span>Prometheus</span><strong id="topo-prometheus">—</strong></div>
+        </div>
+        <div id="topology-notice" class="notice info" role="status">Collecting workload information…</div>
+        <div id="topology-workspace" class="topology-workspace" hidden>
+          <section class="panel topology-graph-panel" aria-labelledby="topology-graph-title">
+            <div class="topology-toolbar">
+              <div><h2 id="topology-graph-title">Infrastructure map</h2><p id="topology-scope" class="muted"></p></div>
+              <div class="topology-controls" aria-label="3D view controls">
+                <button type="button" id="topo-left" class="button secondary small" aria-label="Rotate left">↶</button>
+                <button type="button" id="topo-right" class="button secondary small" aria-label="Rotate right">↷</button>
+                <button type="button" id="topo-tilt" class="button secondary small" aria-label="Tilt map">◇</button>
+                <button type="button" id="topo-minus" class="button secondary small" aria-label="Zoom out">−</button>
+                <button type="button" id="topo-plus" class="button secondary small" aria-label="Zoom in">+</button>
+                <button type="button" id="topo-reset" class="button secondary small">Reset</button>
+              </div>
+            </div>
+            <div class="canvas-wrap">
+              <canvas id="topology-canvas" width="900" height="520" aria-label="Interactive three-dimensional workload resource map. Use the resource picker for keyboard selection."></canvas>
+              <div class="map-hint" aria-hidden="true">Drag to orbit · select a cube · use + / − to zoom</div>
+            </div>
+            <div class="topology-legend">
+              <span><i class="legend-dot healthy"></i>Healthy</span><span><i class="legend-dot failed"></i>Failed</span><span><i class="legend-dot degraded"></i>Degraded / pending</span><span><i class="legend-dot unknown"></i>Unknown / placement</span><span><i class="legend-dot incident"></i>Active incident</span>
+            </div>
+            <div class="map-footer">Solid links: controller ownership. Dashed links: Service selector or pod placement; not verified traffic. Node conditions and cluster-wide resources are not queried.</div>
+          </section>
+          <section class="panel topology-inspector" aria-labelledby="topology-inspector-title">
+            <h2 id="topology-inspector-title">Resource inspector</h2>
+            <label for="topo-picker">Select a resource</label>
+            <select id="topo-picker" aria-label="Select a resource"></select>
+            <div id="topo-inspection" aria-live="polite"></div>
+          </section>
+        </div>
+        <section class="panel topology-unmatched" id="topo-unmatched-section" hidden>
+          <h2>Incidents without a current pod match</h2><p class="muted">Original pod UID is missing or no longer present. These incidents are not attributed to replacement pods.</p>
+          <div id="topo-unmatched"></div>
+        </section>
+      </section>
+
+      <section class="panel incidents-panel" id="incident-section" aria-labelledby="queue-title">
+        <div class="panel-heading queue-heading"><div><h2 id="queue-title">Incident queue</h2><p id="queue-caption" class="muted">Select an incident to inspect its evidence and lifecycle.</p></div>
+          <div class="queue-tools">
+            <form id="find-form" class="find-form" role="search"><label class="sr-only" for="find-id">Find exact incident ID</label><input id="find-id" maxlength="128" placeholder="Find incident ID" autocomplete="off" spellcheck="false"><button type="submit" class="icon-button" aria-label="Find incident">⌕</button></form>
+            <label class="sr-only" for="state-filter">Filter incident state</label><select id="state-filter"><option value="">All states</option></select>
+          </div>
+        </div>
+        <div id="incident-loading" class="empty-state" role="status">Loading incidents…</div>
+        <div id="incident-empty" class="empty-state" hidden><strong>No incidents match this view</strong><span>Change the state filter or refresh to check for new events.</span></div>
+        <div class="table-scroll" id="incident-table-wrap" hidden>
+          <table class="data-table">
+            <thead><tr><th scope="col">Incident</th><th scope="col">Severity</th><th scope="col">State</th><th scope="col">Updated</th><th scope="col"><span class="sr-only">Details</span></th></tr></thead>
+            <tbody id="incident-rows"></tbody>
+          </table>
+        </div>
+        <div class="table-footer"><span id="page-label">No incidents loaded</span><div class="pagination"><button type="button" class="button secondary small" id="prev-page" disabled>← Previous</button><button type="button" class="button secondary small" id="next-page" disabled>Next →</button></div></div>
+      </section>
+
+      <section class="panel audit-panel" id="audit-section" aria-labelledby="audit-title" hidden>
+        <div class="panel-heading"><div><h2 id="audit-title">Workload audit history</h2><p class="muted">Security and privileged operations for your assigned workload.</p></div></div>
+        <div id="audit-loading" class="empty-state" role="status">Loading audit history…</div>
+        <div id="audit-empty" class="empty-state" hidden>No audit events on this page.</div>
+        <div class="table-scroll" id="audit-table-wrap" hidden><table class="data-table"><thead><tr><th>Time</th><th>Actor</th><th>Event</th><th>Outcome</th><th>Incident</th></tr></thead><tbody id="audit-rows"></tbody></table></div>
+        <div class="table-footer"><span id="audit-page-label">Page 1</span><div class="pagination"><button class="button secondary small" type="button" id="audit-prev" disabled>← Previous</button><button class="button secondary small" type="button" id="audit-next" disabled>Next →</button></div></div>
+      </section>
+
+      <footer class="console-footer"><span>AutoTops V1 · Scoped control room</span><span>Incident refresh: 30s · Topology refresh: 10s</span></footer>
+    </main>
+  </div>
+
+  <dialog id="incident-dialog" class="incident-dialog" aria-labelledby="detail-title">
+    <div class="drawer-header"><div><span class="eyebrow">INCIDENT DETAILS</span><h2 id="detail-title">Incident</h2></div><div class="drawer-actions"><button id="detail-refresh" type="button" class="button secondary small">↻ Refresh</button><button id="close-detail" type="button" class="icon-button" aria-label="Close incident details">×</button></div></div>
+    <div id="detail-content" class="drawer-content" aria-live="polite"></div>
+  </dialog>
+  <dialog id="confirm-dialog" class="confirm-dialog" aria-labelledby="confirm-title"><form id="confirm-form" method="dialog">
+    <h2 id="confirm-title">Confirm decision</h2><p id="confirm-description" class="muted"></p><div id="confirm-summary" class="confirmation-summary"></div>
+    <div class="confirm-actions"><button id="cancel-confirm" class="button secondary" type="button">Cancel</button><button id="submit-confirm" class="button primary" type="submit">Confirm</button></div>
+  </form></dialog>
+  <noscript><div class="notice noscript">JavaScript is required to use the AutoTops dashboard. Authoritative records are available through the trusted local CLI.</div></noscript>
+</body>
+</html>

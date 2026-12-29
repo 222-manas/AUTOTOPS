@@ -2,7 +2,7 @@ name: AutoOps tests
 
 on:
   push:
-    branches: [main, integration/end-to-end]
+    branches: [main, integration/end-to-end, feature/v1-production-foundation]
   pull_request:
     branches: [main]
   workflow_dispatch:
@@ -27,12 +27,26 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -r requirements-dev.txt
 
+      - name: Ensure browser for dashboard tests
+        run: |
+          if ! command -v chromium && ! command -v google-chrome && ! command -v google-chrome-stable; then
+            python -m playwright install --with-deps chromium
+          fi
+
       - name: Test observability watcher
         run: python -m pytest observability/watcher/tests -v
 
       - name: Test AI pipeline without requiring a live Ollama server
+        env:
+          AUTOTOPS_DASHBOARD_PREVIEW_DIR: ${{ runner.temp }}/dashboard-preview
         run: >-
           python -m pytest ai_work/ai_pipeline -v
-          --ignore=ai_work/ai_pipeline/diagnoser/test_ollama.py
-          --ignore=ai_work/ai_pipeline/tests/test_ai_pipeline.py
-          --ignore=ai_work/ai_pipeline/tests/test_all_incidents.py
+
+      - name: Upload synthetic dashboard previews
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: autotops-dashboard-preview
+          path: ${{ runner.temp }}/dashboard-preview/*.png
+          if-no-files-found: ignore
+          retention-days: 14

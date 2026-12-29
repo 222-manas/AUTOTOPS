@@ -1,9 +1,11 @@
+import pytest
 from pathlib import Path
 from ai_work.ai_pipeline.incident_loader import IncidentLoader
 from ai_work.ai_pipeline.diagnoser.context import DiagnosticContext
 from ai_work.ai_pipeline.diagnoser.ollama import OllamaDiagnoser
 
 
+@pytest.mark.usefixtures("ollama_transport")
 def test_ollama_diagnoser():
     path = Path(__file__).resolve().parents[2] / "examples" / "incident-CrashLoopBackOff.json"
     incident = IncidentLoader().load(str(path))

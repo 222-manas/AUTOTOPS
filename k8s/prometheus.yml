@@ -7,6 +7,21 @@ scrape_configs:
       - targets: ["localhost:9090"]
 
   - job_name: demo-api
-    metrics_path: /metrics
-    static_configs:
-      - targets: ["demo-api.default.svc.cluster.local:5000"]
+    honor_labels: false
+    honor_timestamps: false
+    kubernetes_sd_configs:
+      - role: pod
+        namespaces:
+          names: [default]
+    relabel_configs:
+      - action: keep
+        source_labels: [__meta_kubernetes_namespace, __meta_kubernetes_pod_label_app, __meta_kubernetes_pod_container_name, __meta_kubernetes_pod_container_port_number, __meta_kubernetes_pod_phase, __meta_kubernetes_pod_controller_kind, __meta_kubernetes_pod_controller_name]
+        regex: 'default;demo-api;demo-api;5000;Running;ReplicaSet;demo-api-[a-z0-9]+'
+      - source_labels: [__meta_kubernetes_namespace]
+        target_label: namespace
+      - source_labels: [__meta_kubernetes_pod_label_app]
+        target_label: service
+      - source_labels: [__meta_kubernetes_pod_name]
+        target_label: pod
+      - source_labels: [__meta_kubernetes_pod_uid]
+        target_label: pod_uid

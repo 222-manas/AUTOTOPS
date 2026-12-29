@@ -7,18 +7,17 @@ def test_valid_diagnosis():
         "incident_id": "INC-TEST-004",
         "root_cause": "Application pod is repeatedly crashing.",
         "evidence": [
-            "CrashLoopBackOff detected",
-            "Container exited with code 1"
+            "/logs/0",
+            "/logs/1"
         ],
         "confidence": 0.90,
-        "recommended_action": (
-            "Inspect the application configuration."
-        )
+        "recommended_action": "investigate"
     }
 
     validator = DiagnosisValidator()
 
-    result = validator.validate(diagnosis)
+    result = validator.validate(diagnosis, {"incident_id": diagnosis["incident_id"],
+                                             "evidence": {"logs": ["CrashLoopBackOff detected", "Container exited with code 1"]}})
 
     assert result["incident_id"] == "INC-TEST-004"
     assert result["confidence"] == 0.90
@@ -33,13 +32,13 @@ def test_invalid_confidence():
         "root_cause": "Test failure.",
         "evidence": [],
         "confidence": 1.5,
-        "recommended_action": "Investigate."
+        "recommended_action": "investigate"
     }
 
     validator = DiagnosisValidator()
 
     try:
-        validator.validate(diagnosis)
+        validator.validate(diagnosis, {"incident_id": diagnosis["incident_id"], "evidence": {}})
         assert False, "Invalid confidence should be rejected"
 
     except ValueError as error:

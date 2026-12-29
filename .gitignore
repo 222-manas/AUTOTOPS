@@ -7,3 +7,12 @@ venv/
 incidents/
 incidents_old/
 /artifacts/
+
+# Local incident store and SQLite sidecar files may contain sensitive evidence.
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.db
+*.db-wal
+*.db-shm

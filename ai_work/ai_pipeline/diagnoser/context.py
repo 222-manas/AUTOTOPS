@@ -23,4 +23,6 @@ class DiagnosticContext:
             "kubernetes_events": evidence.get("kubernetes_events", []),
             "metrics": evidence.get("metrics", {}),
             "logs": evidence.get("logs", []),
+            "affected_container": evidence.get("affected_container"),
+            "collection_errors": evidence.get("collection_errors", []),
         }

@@ -26,9 +26,9 @@ def test_diagnosis_schema():
     sample = {
         "incident_id": "INC-003",
         "root_cause": "Readiness probe failed",
-        "evidence": ["Readiness probe returned connection refused"],
+        "evidence": ["/kubernetes_events/0/message"],
         "confidence": 0.8,
-        "recommended_action": "Investigate the health endpoint"
+        "recommended_action": "investigate"
     }
 
     Draft7Validator(schema).validate(sample)

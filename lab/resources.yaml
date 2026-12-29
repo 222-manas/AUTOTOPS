@@ -1,0 +1,113 @@
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: observer}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata: {name: discovery}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: discovery}
+rules:
+  - apiGroups: [""]
+    resources: [pods]
+    verbs: [get, list, watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: discovery}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: discovery}
+subjects:
+  - {kind: ServiceAccount, name: discovery, namespace: autotops-lab}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata: {name: observer}
+rules:
+  - apiGroups: [""]
+    resources: [pods, pods/log, events, services]
+    verbs: [get, list]
+  - apiGroups: [apps]
+    resources: [deployments, replicasets]
+    verbs: [get]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata: {name: observer}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: observer}
+subjects:
+  - {kind: ServiceAccount, name: observer, namespace: autotops-lab}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: fault-api}
+spec:
+  selector: {app: fault-api}
+  ports:
+    - {name: metrics, port: 8080, targetPort: metrics}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: fault-api}
+spec:
+  replicas: 2
+  selector:
+    matchLabels: {app: fault-api}
+  template:
+    metadata:
+      labels: {app: fault-api, autotops-lab: isolated}
+    spec:
+      automountServiceAccountToken: false
+      securityContext: {runAsNonRoot: true, runAsUser: 65532, fsGroup: 65532, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: app
+          image: python:3.12-alpine
+          command: [python, -B, /code/workload.py]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 64Mi}
+          ports:
+            - {name: metrics, containerPort: 8080}
+          readinessProbe:
+            httpGet: {path: /ready, port: metrics}
+            periodSeconds: 2
+          volumeMounts:
+            - {name: code, mountPath: /code, readOnly: true}
+            - {name: state, mountPath: /state}
+      volumes:
+        - {name: code, configMap: {name: workload}}
+        - {name: state, emptyDir: {sizeLimit: 1Mi}}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: prometheus}
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: prometheus}
+  template:
+    metadata:
+      labels: {app: prometheus}
+    spec:
+      serviceAccountName: discovery
+      securityContext: {runAsNonRoot: true, runAsUser: 65534, fsGroup: 65534, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: prometheus
+          image: prom/prometheus:v2.55.1
+          args: [--config.file=/config/prometheus.yml, --storage.tsdb.path=/data, --storage.tsdb.retention.time=2h]
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources:
+            requests: {cpu: 50m, memory: 128Mi}
+            limits: {cpu: 500m, memory: 512Mi}
+          ports:
+            - {name: web, containerPort: 9090}
+          readinessProbe:
+            httpGet: {path: /-/ready, port: web}
+          volumeMounts:
+            - {name: config, mountPath: /config, readOnly: true}
+            - {name: data, mountPath: /data}
+      volumes:
+        - {name: config, configMap: {name: telemetry}}
+        - {name: data, emptyDir: {sizeLimit: 1Gi}}

@@ -1,64 +1,33 @@
-from typing import Any, Dict
+"""Fail-closed validation of model output against the immutable incident."""
+import json
+import math
+from pathlib import Path
+
+from jsonschema import Draft7Validator
+
+from .evidence import evidence_catalog
+
+SCHEMA = json.loads((Path(__file__).resolve().parents[2] / "schemas" / "diagnosis.json").read_text(encoding="utf-8"))
+VALIDATOR = Draft7Validator(SCHEMA)
+
+
+class DiagnosisValidationError(ValueError):
+    """Model output failed structural or evidence validation."""
 
 
 class DiagnosisValidator:
-    """
-    Validates the structured output produced by a diagnoser.
-
-    This protects the remediation pipeline from malformed
-    or incomplete LLM responses.
-    """
-
-    def validate(self, diagnosis: Dict[str, Any]) -> Dict[str, Any]:
-
-        required_fields = [
-            "incident_id",
-            "root_cause",
-            "evidence",
-            "confidence",
-            "recommended_action",
-        ]
-
-        for field in required_fields:
-            if field not in diagnosis:
-                raise ValueError(
-                    f"Invalid diagnosis: missing field '{field}'"
-                )
-
-        if not isinstance(diagnosis["incident_id"], str):
-            raise ValueError("incident_id must be a string")
-
-        if not diagnosis["incident_id"]:
-            raise ValueError("incident_id cannot be empty")
-
-        if not isinstance(diagnosis["root_cause"], str):
-            raise ValueError("root_cause must be a string")
-
-        if not diagnosis["root_cause"]:
-            raise ValueError("root_cause cannot be empty")
-
-        if not isinstance(diagnosis["evidence"], list):
-            raise ValueError("evidence must be a list")
-
+    def validate(self, diagnosis, incident):
+        # Never include untrusted diagnosis strings in operational exceptions.
+        if not isinstance(diagnosis, dict) or not VALIDATOR.is_valid(diagnosis):
+            raise DiagnosisValidationError("Invalid diagnosis structure, confidence or action.")
+        if diagnosis["incident_id"] != incident.get("incident_id"):
+            raise DiagnosisValidationError("Diagnosis incident ID does not match the snapshot.")
+        if not diagnosis["root_cause"].strip():
+            raise DiagnosisValidationError("Empty root cause.")
         confidence = diagnosis["confidence"]
-
-        if not isinstance(confidence, (int, float)):
-            raise ValueError("confidence must be a number")
-
-        if not 0 <= confidence <= 1:
-            raise ValueError("confidence must be between 0 and 1")
-
-        if not isinstance(
-            diagnosis["recommended_action"],
-            str
-        ):
-            raise ValueError(
-                "recommended_action must be a string"
-            )
-
-        if not diagnosis["recommended_action"]:
-            raise ValueError(
-                "recommended_action cannot be empty"
-            )
-
+        if type(confidence) not in (int, float) or not math.isfinite(confidence):
+            raise DiagnosisValidationError("Invalid confidence.")
+        catalog = evidence_catalog(incident)
+        if any(ref not in catalog for ref in diagnosis["evidence"]):
+            raise DiagnosisValidationError("Diagnosis cites unavailable evidence.")
         return diagnosis

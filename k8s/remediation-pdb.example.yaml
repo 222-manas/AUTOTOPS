@@ -1,0 +1,12 @@
+# Apply only after opting in a replicated demo-api workload with >=2 replicas.
+# This is not applied automatically by AutoTops.
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: demo-api-autotops
+  namespace: default
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels:
+      app: demo-api
