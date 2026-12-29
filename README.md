@@ -6,9 +6,10 @@ AutoTops combines Kubernetes observability, deterministic incident detection, an
 
 ```text
 Demo API -> Prometheus / Kubernetes API -> Observability Watcher
-         -> normalized incident JSON -> AI Work pipeline
-         -> diagnosis -> validation -> remediation proposal
-         -> human approval -> execution handoff -> recovery verification -> report
+         -> durable SQLite incident -> background AI worker
+         -> evidence-linked diagnosis -> deterministic remediation policy
+         -> AWAITING_HUMAN_APPROVAL (current automated boundary)
+         -> human approval / execution / recovery / reporting (future production work)
 ```
 
 ## Repository layout
@@ -128,6 +129,19 @@ results are synthetic and also stop at the approval gate.
 See the [worker operating guide](ai_work/ai_pipeline/ANALYSIS_WORKER.md) for
 migration, shutdown, configuration, and a standalone smoke test.
 
+## AI diagnosis validation and remediation policy (V1 Part 4)
+
+The diagnoser must return strict JSON with the correct incident ID, exact
+references to supplied evidence, finite confidence and a known action.
+The deterministic policy permits only investigation and a narrowly gated,
+high-risk restart **candidate** for human review. Scaling and rollback are
+downgraded to investigation until the required workload context is available.
+Malformed or fabricated evidence is rejected and follows the worker's retry
+and escalation policy. The database recomputes the proposal independently.
+Schema v3 preserves previous results and escalates pre-policy approval-pending
+records for manual review instead of accepting them as policy-validated.
+See the [remediation policy guide](ai_work/ai_pipeline/REMEDIATION_POLICY.md).
+
 ## Demo deployment
 
 Review failure-simulation endpoints first; they intentionally disrupt the demo application.
@@ -149,6 +163,7 @@ The AI pipeline validates diagnoses and prepares approval-gated remediation hand
 ## Validation Results
 
 ### Automated Tests
+- V1 Part 4: local offline regression suite **207 passed** (50 Watcher + 157 AI pipeline/storage/worker/policy tests). Includes mocked Ollama HTTP, strict model output validation, proposal tampering, policy gates and upgrade from pre-policy DB. Live Ollama and Kubernetes were not used.
 - V1 Part 3: local non-Ollama regression suite **145 passed** (50 Watcher + 95 AI pipeline/storage/worker tests). Includes automatic Watcher-to-worker integration even when JSON export fails, subprocess deadlines, durable retries, restart recovery and v1 database upgrade. No live Kubernetes or Ollama service was used.
 - V1 Part 2: local non-Ollama regression suite **118 passed** (49 Watcher + 69 AI pipeline/storage tests). The durable Watcher and existing mock analysis path were covered; no live Kubernetes/Ollama validation was performed for this increment.
 - Watcher V1 increment: local non-Ollama regression suite **85 passed** (45 watcher tests + 40 AI pipeline tests). Kubernetes and Prometheus calls were mocked; no live-cluster validation was performed for this increment.

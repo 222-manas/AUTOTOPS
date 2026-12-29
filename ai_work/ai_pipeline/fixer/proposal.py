@@ -1,97 +1,80 @@
-from typing import Any, Dict, List
+"""Deterministic, deny-by-default proposal policy; no infrastructure operations."""
+import re
+
+from ai_work.ai_pipeline.diagnoser.validator import DiagnosisValidator
+
+POLICY_VERSION = "remediation-v1"
+MIN_RESTART_CONFIDENCE = 0.85
+DNS_LABEL = re.compile(r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?")
 
 
-def _flatten_text(value: Any) -> str:
-    """Collect text from nested log/evidence structures for safety checks."""
-    if isinstance(value, str):
-        return value.lower()
+def _valid_label(value):
+    return isinstance(value, str) and DNS_LABEL.fullmatch(value) is not None
 
-    if isinstance(value, dict):
-        return " ".join(_flatten_text(item) for item in value.values())
 
-    if isinstance(value, (list, tuple)):
-        return " ".join(_flatten_text(item) for item in value)
-
-    return ""
+def _restart_supported(incident, diagnosis):
+    if incident["failure_type"] != "CrashLoopBackOff":
+        return False
+    if diagnosis["confidence"] < MIN_RESTART_CONFIDENCE:
+        return False
+    evidence = incident["evidence"]
+    if evidence.get("collection_errors") != []:
+        return False
+    pod = evidence.get("pod_status", {})
+    container_name = evidence.get("affected_container")
+    pod_name = pod.get("name")
+    if (not _valid_label(container_name) or not isinstance(pod.get("uid"), str)
+            or not pod["uid"].strip() or len(pod["uid"]) > 128 or not isinstance(pod_name, str)
+            or not 0 < len(pod_name) <= 253
+            or not all(_valid_label(part) for part in pod_name.split("."))):
+        return False
+    containers = pod.get("containers")
+    if not isinstance(containers, list):
+        return False
+    matches = [(i, c) for i, c in enumerate(containers)
+               if isinstance(c, dict) and c.get("name") == container_name]
+    if len(matches) != 1:
+        return False
+    index, container = matches[0]
+    count = container.get("restart_count")
+    if (container.get("waiting_reason") != "CrashLoopBackOff"
+            or type(count) is not int or count < 2):
+        return False
+    prefix = f"/pod_status/containers/{index}"
+    required_refs = {prefix + "/waiting_reason", prefix + "/restart_count"}
+    return required_refs.issubset(diagnosis["evidence"])
 
 
 class RemediationProposal:
+    """Produce a review-only action and risk from validated snapshot evidence.
+
+    Only investigate and a narrowly gated restart candidate are allowed.
+    Scale and rollback need context not available in this increment.
     """
-    Creates a structured remediation proposal.
-
-    This component proposes an action but does not execute it.
-    """
-
-    def create(
-        self,
-        incident: Dict[str, Any],
-        diagnosis: Dict[str, Any],
-    ) -> Dict[str, Any]:
-
-        failure_type = incident.get("failure_type", "UNKNOWN")
-        incident_id = incident.get("incident_id", "UNKNOWN")
-        service = incident.get("service", "UNKNOWN")
-
-        evidence = incident.get("evidence", {})
-        if not isinstance(evidence, dict):
-            evidence = {}
-
-        evidence_refs: List[str] = []
-
-        if evidence.get("logs"):
-            evidence_refs.append("logs")
-
-        if evidence.get("kubernetes_events"):
-            evidence_refs.append("kubernetes_events")
-
-        if evidence.get("metrics"):
-            evidence_refs.append("metrics")
-
-        if failure_type == "CrashLoopBackOff":
-            action = "restart"
-            reason = diagnosis.get(
-                "root_cause",
-                "The application pod is repeatedly crashing.",
-            )
-            risk = "MEDIUM"
-
-        elif failure_type == "OOMKilled":
-            action = "scale"
-            reason = diagnosis.get(
-                "root_cause",
-                "The application exceeded its memory limit.",
-            )
-            risk = "HIGH"
-
-        elif failure_type == "HighHTTP5xxRate":
-            logs_text = _flatten_text(evidence.get("logs", []))
-
-            if "simulated" in logs_text:
-                action = "investigate"
-                reason = (
-                    "Logs indicate simulated HTTP errors. Verify whether "
-                    "the errors are intentional before considering rollback."
-                )
-                risk = "LOW"
-            else:
-                action = "rollback"
-                reason = diagnosis.get(
-                    "root_cause",
-                    "The application is experiencing a high HTTP 5xx error rate.",
-                )
-                risk = "HIGH"
-
+    def create(self, incident, diagnosis):
+        DiagnosisValidator().validate(diagnosis, incident)
+        if (incident.get("status") != "OPEN" or not _valid_label(incident.get("namespace"))
+                or not _valid_label(incident.get("service"))):
+            raise ValueError("Invalid or closed remediation target.")
+        requested = diagnosis["recommended_action"]
+        action, risk = "investigate", "LOW"
+        if requested == "restart" and _restart_supported(incident, diagnosis):
+            action, risk = "restart", "HIGH"
+            reason = ("Repeated CrashLoopBackOff is supported by the cited container status. "
+                      "Restart is a review-only candidate, not a confirmed fix; verify live "
+                      "ownership, workload health and blast radius before any action.")
+        elif requested == "restart":
+            reason = "Restart denied: insufficient confidence, identity or corroborating container evidence."
+        elif requested in ("scale", "rollback"):
+            reason = "Requested change denied: current evidence cannot safely establish scaling or rollback parameters."
         else:
-            action = "investigate"
-            reason = "Insufficient evidence to safely recommend remediation."
-            risk = "HIGH"
-
+            reason = "Investigate the reported symptom and verify the cause; no workload change proposed."
         return {
-            "incident_id": incident_id,
+            "incident_id": incident["incident_id"],
             "action": action,
-            "target": service,
+            "target": incident["service"],
             "reason": reason,
-            "evidence_refs": evidence_refs,
+            "evidence_refs": list(diagnosis["evidence"]),
             "risk": risk,
             "approval_required": True,
             "status": "PROPOSED",

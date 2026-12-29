@@ -374,4 +374,6 @@ def test_automatic_worker_consumes_watcher_database_even_without_json(tmp_path, 
         assert record["attempts"] == 1
         assert record["analysis_result"]["execution_performed"] is False
         assert record["analysis_result"]["proposal"]["status"] == "PROPOSED"
+        assert record["analysis_result"]["proposal"]["action"] == "investigate"
+        assert record["analysis_result"]["policy_version"] == "remediation-v1"
     assert watcher.run_once() == 0

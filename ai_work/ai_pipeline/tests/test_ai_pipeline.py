@@ -31,7 +31,7 @@ def test_ai_pipeline():
 
     # 4. Validate AI output
     validator = DiagnosisValidator()
-    validated_diagnosis = validator.validate(diagnosis)
+    validated_diagnosis = validator.validate(diagnosis, incident)
 
     print("\nDiagnosis validation passed!")
 

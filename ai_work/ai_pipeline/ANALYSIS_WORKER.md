@@ -22,12 +22,14 @@ flowchart TD
 ## Start the pipeline (PowerShell)
 
 Install dependencies in the same Python environment before running the processes.
-Before upgrading from Part 2, stop **all** old Watcher/CLI processes and back up
-the database using SQLite's backup API or a consistent snapshot. The new
-version automatically upgrades a recognized schema-v1 database to schema v2,
-adding retry fields without rewriting incident snapshots, existing history,
-active leases, or signal cooldowns. Older code rejects v2 databases; restart
-all components on the updated branch. Unknown databases are not migrated.
+Before upgrading from Part 2 or 3, stop **all** old Watcher/worker/CLI processes
+and back up the database using SQLite's backup API or a consistent snapshot.
+The current version upgrades recognized schema-v1/v2 databases to schema v3.
+It adds any missing retry fields and preserves snapshots, existing history, active
+leases and signal cooldowns. Pre-policy approval-pending results are retained but
+escalated for manual review. Older code rejects v3 databases; restart all
+components on the updated branch. Unknown databases are not migrated. See the
+[remediation policy guide](REMEDIATION_POLICY.md).
 
 Terminal 1 (repository root):
 
@@ -83,8 +85,8 @@ may be repeated after interrupted attempts), not exactly-once AI invocation.
 The worker has no heartbeat; synchronize the host clock and use a lease
 longer than the deadline. The worker's child process does not operate on the
 incident database or run remediation. The worker only writes an analysis
-result after checking schemas, immutable evidence, IDs, target and approval
-boundary. Invalid responses are retried within the same budget.
+result after checking schemas, immutable evidence, IDs, target, deterministic
+remediation policy and approval boundary. Invalid responses are retried within the same budget.
 
 The worker is a foreground CLI intended to be run independently or supervised
 by the deployment process manager. Ctrl+C/SIGTERM requests a stop after the

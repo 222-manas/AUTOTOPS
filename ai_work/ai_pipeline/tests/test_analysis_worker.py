@@ -266,7 +266,7 @@ def test_upgrade_v1_keeps_incidents_signal_history_and_active_lease(tmp_path):
     upgraded.finish_analysis("INC-001", claim.token, mock_pipeline(claim.incident, "mock", 150))
     assert upgraded.get("INC-001")["state"] == "AWAITING_HUMAN_APPROVAL"
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (2,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (3,)
 
 
 def test_recover_abruptly_terminated_claim_process(queue):

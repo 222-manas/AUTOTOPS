@@ -15,7 +15,7 @@ EXAMPLES = [
             / "incident-CrashLoopBackOff.json"
         ),
         "CrashLoopBackOff",
-        "restart",
+        "investigate",
     ),
     (
         str(
@@ -33,7 +33,7 @@ EXAMPLES = [
             / "incident-OOMKilled.json"
         ),
         "OOMKilled",
-        "scale",
+        "investigate",
     ),
 ]
 
@@ -58,7 +58,7 @@ def test_all_incidents():
 
         context = context_builder.build(incident)
         diagnosis = diagnoser.diagnose(context)
-        validator.validate(diagnosis)
+        validator.validate(diagnosis, incident)
 
         assert diagnosis["incident_id"] == incident["incident_id"]
         assert isinstance(diagnosis["root_cause"], str)

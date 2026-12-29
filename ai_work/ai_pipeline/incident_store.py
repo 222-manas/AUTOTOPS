@@ -18,13 +18,15 @@ from pathlib import Path
 
 from jsonschema import validate
 
+from ai_work.ai_pipeline.fixer.proposal import POLICY_VERSION, RemediationProposal
+
 SCHEMAS = Path(__file__).resolve().parents[1] / "schemas"
 INCIDENT_SCHEMA = json.loads((SCHEMAS / "incident.json").read_text(encoding="utf-8"))
 DIAGNOSIS_SCHEMA = json.loads((SCHEMAS / "diagnosis.json").read_text(encoding="utf-8"))
 PROPOSAL_SCHEMA = json.loads((SCHEMAS / "remediation.json").read_text(encoding="utf-8"))
 
 STATES = ("DETECTED", "ANALYZING", "ANALYSIS_FAILED", "AWAITING_HUMAN_APPROVAL", "ESCALATED")
-VERSION = 2
+VERSION = 3
 APPLICATION_ID = 0x41544F50  # "ATOP"
 LOG = logging.getLogger("autotops.incident_store")
 
@@ -147,8 +149,10 @@ class IncidentStore:
             app_id = conn.execute("PRAGMA application_id").fetchone()[0]
             if version == VERSION and app_id == APPLICATION_ID:
                 return
-            if version == 1 and app_id == APPLICATION_ID:
-                self._migrate_v2(conn)
+            if version in (1, 2) and app_id == APPLICATION_ID:
+                if version == 1:
+                    self._migrate_v2(conn)
+                self._migrate_v3(conn)
                 return
             if version != 0 or app_id != 0:
                 raise RuntimeError("Not a supported AutoTops incident database.")
@@ -209,6 +213,7 @@ class IncidentStore:
             conn.execute("CREATE INDEX incident_history_lookup ON incident_history(incident_id,sequence)")
             conn.execute(f"PRAGMA application_id={APPLICATION_ID}")
             self._migrate_v2(conn)
+            self._migrate_v3(conn)
         # If another process opened the just-initialized database, WAL setup can
         # briefly be busy. SQLite rollback-journal transactions remain durable.
         try:
@@ -223,6 +228,22 @@ class IncidentStore:
         conn.execute("ALTER TABLE incidents ADD COLUMN next_attempt_at REAL")
         conn.execute("ALTER TABLE incidents ADD COLUMN last_analysis_error TEXT")
         conn.execute("CREATE INDEX incident_analysis_retry ON incidents(state,next_attempt_at)")
+        conn.execute("PRAGMA user_version=2")
+
+    def _migrate_v3(self, conn):
+        # Prior approval-pending proposals did not pass this policy. Keep the
+        # original result and evidence intact, but fail closed for manual review.
+        now = self.clock()
+        rows = conn.execute(
+            "SELECT incident_id FROM incidents WHERE state='AWAITING_HUMAN_APPROVAL'"
+        ).fetchall()
+        for row in rows:
+            conn.execute("""
+                UPDATE incidents SET state='ESCALATED',updated_at=?,next_attempt_at=NULL
+                WHERE incident_id=?
+            """, (now, row["incident_id"]))
+            self._history(conn, row["incident_id"], "AWAITING_HUMAN_APPROVAL", "ESCALATED", now,
+                          {"event": "legacy_proposal_requires_review", "policy_version": POLICY_VERSION})
         conn.execute(f"PRAGMA user_version={VERSION}")
 
     @staticmethod
@@ -483,12 +504,13 @@ class IncidentStore:
         """Persist a schema-valid, unapproved proposal against exactly the stored evidence."""
         if diagnoser not in (None, "mock", "ollama"):
             raise ValueError("Unsupported diagnoser provenance.")
-        required = {"incident_id", "incident", "status", "diagnosis", "proposal", "execution_performed"}
+        required = {"incident_id", "incident", "status", "diagnosis", "proposal", "execution_performed",
+                    "policy_version"}
         if (not isinstance(result, dict) or not required.issubset(result)
                 or set(result) - required - {"message"}):
             raise ValueError("Invalid analysis result fields.")
         if (result["status"] != "AWAITING_HUMAN_APPROVAL" or result["execution_performed"] is not False
-                or result["incident_id"] != incident_id):
+                or result["incident_id"] != incident_id or result["policy_version"] != POLICY_VERSION):
             raise ValueError("Only an unexecuted, approval-pending result is accepted.")
         validate(result["diagnosis"], DIAGNOSIS_SCHEMA)
         validate(result["proposal"], PROPOSAL_SCHEMA)
@@ -498,6 +520,14 @@ class IncidentStore:
             raise ValueError("Mismatched or pre-approved analysis result.")
         if "message" in result and not isinstance(result["message"], str):
             raise ValueError("Analysis message must be text.")
+        # Recompute the policy independently of the worker, before taking the
+        # write lock. The transaction then checks this snapshot against storage.
+        _validated_payload(result["incident"])
+        expected = RemediationProposal().create(result["incident"], result["diagnosis"])
+        if expected["action"] == "restart" and diagnoser != "ollama":
+            raise ValueError("A restart candidate requires non-mock diagnoser provenance.")
+        if _json(result["proposal"]) != _json(expected):
+            raise ValueError("Proposal does not match the current remediation policy.")
         serialized = _json(result)
         with self._connection(write=True) as conn:
             now = self.clock()
@@ -510,7 +540,7 @@ class IncidentStore:
                     WHERE incident_id=?
             """, (now, serialized, incident_id))
             self._history(conn, incident_id, "ANALYZING", "AWAITING_HUMAN_APPROVAL", now,
-                          {"event": "analysis_completed", "diagnoser": diagnoser})
+                          {"event": "analysis_completed", "diagnoser": diagnoser, "policy_version": POLICY_VERSION})
 
     def fail_analysis(self, incident_id, token, reason, *, policy=None):
         """Record an error; automatic callers atomically schedule or escalate."""

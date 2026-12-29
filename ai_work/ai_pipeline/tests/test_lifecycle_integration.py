@@ -35,9 +35,11 @@ def test_approved_lifecycle_integration(tmp_path):
     assert loaded_incident == incident
 
     diagnosis = {
+        "incident_id": loaded_incident["incident_id"],
         "root_cause": "Synthetic HTTP 5xx events used for testing",
+        "evidence": ["/logs/0"],
         "confidence": 0.90,
-        "recommended_action": "Investigate the simulated errors",
+        "recommended_action": "investigate",
     }
 
     proposal = RemediationProposal().create(loaded_incident, diagnosis)

@@ -15,7 +15,7 @@ from ai_work.ai_pipeline.diagnoser.context import DiagnosticContext
 from ai_work.ai_pipeline.diagnoser.mock import MockDiagnoser
 from ai_work.ai_pipeline.diagnoser.ollama import OllamaDiagnoser
 from ai_work.ai_pipeline.diagnoser.validator import DiagnosisValidator
-from ai_work.ai_pipeline.fixer.proposal import RemediationProposal
+from ai_work.ai_pipeline.fixer.proposal import POLICY_VERSION, RemediationProposal
 from ai_work.ai_pipeline.incident_loader import IncidentLoader, SCHEMA
 
 
@@ -39,7 +39,7 @@ def process_incident_data(incident: Dict[str, Any], diagnoser_name: str = "mock"
     else:
         raise ValueError(f"Unsupported diagnoser: {diagnoser_name}")
 
-    diagnosis = DiagnosisValidator().validate(diagnoser.diagnose(context))
+    diagnosis = DiagnosisValidator().validate(diagnoser.diagnose(context), incident)
     proposal = RemediationProposal().create(incident, diagnosis)
 
     return {
@@ -49,6 +49,7 @@ def process_incident_data(incident: Dict[str, Any], diagnoser_name: str = "mock"
         "diagnosis": diagnosis,
         "proposal": proposal,
         "execution_performed": False,
+        "policy_version": POLICY_VERSION,
         "message": "Review the proposal and obtain explicit human approval before execution.",
     }
 

@@ -19,9 +19,9 @@ class Diagnoser(ABC):
         {
             "incident_id": "...",
             "root_cause": "...",
-            "evidence": [...],
+            "evidence": ["/logs/0"],
             "confidence": 0.0,
-            "recommended_action": "..."
+            "recommended_action": "investigate"
         }
         """
         pass

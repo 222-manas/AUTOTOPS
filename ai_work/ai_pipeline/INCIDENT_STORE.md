@@ -1,4 +1,4 @@
-# V1 Parts 2–3 — Durable incident storage and lifecycle
+# V1 Parts 2–4 — Durable incident storage and lifecycle
 
 This increment adds a local SQLite database using Python's standard library.
 It does not introduce a server database, web API, approved actions, a real
@@ -58,10 +58,12 @@ Expired claims are recorded as failures and automatically retried or escalated.
 Attempts and transitions survive process exit.
 
 Analysis completion validates the existing diagnosis and remediation proposal
-schemas, verifies the IDs, service and immutable incident evidence, and only
-accepts an unexecuted `PROPOSED` result awaiting human approval. An invalid
-result cannot advance the lifecycle. This is structural validation, not proof
-that the LLM reasoning is accurate. No approval, execution, recovery or
+schemas, verifies the IDs, service and immutable incident evidence, recomputes
+the [remediation policy](REMEDIATION_POLICY.md), and only accepts an unexecuted `PROPOSED` result awaiting human approval. An invalid
+result cannot advance the lifecycle. Evidence references confirm that cited values appear in the snapshot; they do
+not prove the LLM reasoning is accurate. Policy version and diagnoser provenance
+are recorded in completion history. Database schema v3 upgrades v1/v2; legacy
+approval-pending records are escalated with their old analysis preserved. No approval, execution, recovery or
 resolution state can be set by this CLI. Authentication, authorization,
 real recovery and post-approval lifecycle transitions are later V1 work.
 Escalation is a local administrative record, not a notification or a fix.
