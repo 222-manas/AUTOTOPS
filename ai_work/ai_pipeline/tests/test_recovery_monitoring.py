@@ -401,6 +401,9 @@ def test_schema_v5_upgrade_preserves_execution_approval_and_deadline(submitted):
     store, clock, _, _ = submitted
     prior = store.get(ID)
     with sqlite3.connect(store.path) as conn:
+        for table in ("api_audit", "api_login_buckets", "api_sessions", "api_users"):
+            conn.execute(f"DROP TABLE {table}")
+        conn.execute("DROP INDEX api_incident_scope")
         conn.execute("DROP TABLE recovery_events")
         conn.execute("DROP TABLE recoveries")
         conn.execute("DROP INDEX one_workload_execution")
@@ -413,7 +416,7 @@ def test_schema_v5_upgrade_preserves_execution_approval_and_deadline(submitted):
     assert record["review"] == prior["review"] and record["execution"] == prior["execution"]
     assert record["recovery"]["deadline"] == 100 + RECOVERY_SECONDS
     with sqlite3.connect(store.path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (6,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (7,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

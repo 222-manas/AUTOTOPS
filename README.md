@@ -185,6 +185,17 @@ See the [recovery monitoring guide](ai_work/ai_pipeline/RECOVERY_MONITORING.md)
 for schema v6 migration, telemetry prerequisites, read-only RBAC, audit,
 defaults and production limitations.
 
+## Secure FastAPI backend (V1 Part 8)
+
+The separate versioned API reads the shared incident database and provides
+persistent Argon2id-authenticated accounts, expiring revocable bearer sessions,
+workload-scoped viewer/reviewer/admin permissions, approval/rejection, safety
+stop, execution/recovery status and audit endpoints. It cannot dispatch
+Kubernetes changes or release execution locks. Schema v7 preserves prior
+records; accounts are provisioned only by the trusted local database owner.
+See the [API guide](ai_work/ai_pipeline/API_GUIDE.md) for setup, role matrix,
+endpoint contract, local-only HTTP option and public deployment requirements.
+
 ## Demo deployment
 
 Review failure-simulation endpoints first; they intentionally disrupt the demo application.
@@ -206,6 +217,7 @@ The AI pipeline validates diagnoses and prepares approval-gated remediation hand
 ## Validation Results
 
 ### Automated Tests
+- V1 Part 8: local offline regression suite **426 passed** (50 Watcher + 376 AI pipeline tests, including 67 new API security cases). Includes real local Uvicorn smoke, Argon2id/password and opaque-session persistence, role/scope isolation, approval conflicts, revocation, strict input/transport checks and v6 migration. No live Kubernetes, Prometheus, Ollama or public TLS deployment used.
 - V1 Part 7: local offline regression suite **359 passed** (50 Watcher + 309 AI pipeline tests, including 73 new recovery cases). Includes read-only Kubernetes/Prometheus probes, fresh target/traffic evidence, persistent queue/leases, restart, timeout escalation, atomic resolution and hold release, and v5 migration. No live Kubernetes, Prometheus or Ollama service used.
 - V1 Part 6: local offline regression suite **286 passed** (50 Watcher + 236 AI pipeline tests, including 47 new controlled-execution cases). Includes persistent claims, approval revalidation, UID preconditions, server dry-run request construction, RBAC, PDB safeguards, concurrency and unknown outcomes. No live Kubernetes or Ollama service used.
 - V1 Part 5: local offline regression suite **239 passed** (50 Watcher + 189 AI pipeline/storage/worker/policy/approval tests). Includes scoped credentials, persistent approvals/rejections, concurrent decisions, expiry, revocation, digest tampering, CLI subprocesses and v3 upgrade. No live Kubernetes or Ollama service used.

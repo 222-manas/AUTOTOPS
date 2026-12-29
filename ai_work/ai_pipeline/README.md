@@ -4,6 +4,7 @@ This component consumes durable incidents or normalized incident JSON from the o
 
 ## Modules
 
+- `api.py`, `api_store.py`, `manage_api_users.py` — versioned FastAPI, persistent scoped accounts, revocable sessions, review decisions and audit. See [API guide](API_GUIDE.md).
 - `approval_store.py` — durable reviewer authorization, decisions, expiry and audit. See [human approval guide](HUMAN_APPROVAL.md).
 - `execution_store.py` / `execute_remediation.py` — persistent claims and explicitly invoked Kubernetes eviction, with server dry-run by default. See [controlled remediation](CONTROLLED_REMEDIATION.md).
 - `incident_loader.py` — loads and validates the shared incident JSON contract.

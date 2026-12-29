@@ -145,26 +145,30 @@ class ApprovalStoreMixin:
             raise ValueError("Invalid reviewer identity or revocation reason.")
         with self._connection(write=True) as conn:
             now = self.clock()
-            self._expire_reviews(conn, now, limit=None)
-            result = conn.execute("""
-                UPDATE reviewers SET revoked_at=? WHERE reviewer_id=? AND revoked_at IS NULL
-            """, (now, reviewer_id))
-            if result.rowcount != 1:
-                raise ReviewConflict("Reviewer is unavailable or already revoked.")
-            conn.execute("""
-                INSERT INTO reviewer_history(reviewer_id,event,changed_at,reason)
-                VALUES(?,'revoked',?,?)
-            """, (reviewer_id, now, reason.strip()))
-            rows = conn.execute("""
-                SELECT i.incident_id FROM incidents i JOIN incident_reviews r USING(incident_id)
-                WHERE i.state='APPROVED' AND r.reviewer_id=?
-            """, (reviewer_id,)).fetchall()
-            for row in rows:
-                incident_id = row["incident_id"]
-                conn.execute("UPDATE incidents SET state='ESCALATED',updated_at=? WHERE incident_id=?",
-                             (now, incident_id))
-                self._history(conn, incident_id, "APPROVED", "ESCALATED", now,
-                              {"event": "reviewer_revoked", "reviewer_id": reviewer_id})
+            self._revoke_reviewer_in_transaction(conn, reviewer_id, reason, now)
+
+    def _revoke_reviewer_in_transaction(self, conn, reviewer_id, reason, now):
+        """Shared atomic revocation for local and API account administration."""
+        self._expire_reviews(conn, now, limit=None)
+        result = conn.execute("""
+            UPDATE reviewers SET revoked_at=? WHERE reviewer_id=? AND revoked_at IS NULL
+        """, (now, reviewer_id))
+        if result.rowcount != 1:
+            raise ReviewConflict("Reviewer is unavailable or already revoked.")
+        conn.execute("""
+            INSERT INTO reviewer_history(reviewer_id,event,changed_at,reason)
+            VALUES(?,'revoked',?,?)
+        """, (reviewer_id, now, reason.strip()))
+        rows = conn.execute("""
+            SELECT i.incident_id FROM incidents i JOIN incident_reviews r USING(incident_id)
+            WHERE i.state='APPROVED' AND r.reviewer_id=?
+        """, (reviewer_id,)).fetchall()
+        for row in rows:
+            incident_id = row["incident_id"]
+            conn.execute("UPDATE incidents SET state='ESCALATED',updated_at=? WHERE incident_id=?",
+                         (now, incident_id))
+            self._history(conn, incident_id, "APPROVED", "ESCALATED", now,
+                          {"event": "reviewer_revoked", "reviewer_id": reviewer_id})
 
     @staticmethod
     def _authenticate(conn, reviewer_id, token):
@@ -247,46 +251,54 @@ class ApprovalStoreMixin:
                     outcome, error = "AUTH_DENIED", ReviewerAuthorizationError("Reviewer authorization denied.")
                 else:
                     authenticated_id = reviewer_id
-                    incident = conn.execute("SELECT * FROM incidents WHERE incident_id=?", (incident_id,)).fetchone()
-                    if not self._in_scope(reviewer, incident):
-                        outcome, error = "SCOPE_DENIED", ReviewerAuthorizationError("Reviewer authorization denied.")
-                    else:
-                        self._expire_reviews(conn, now, incident_id=incident_id)
-                        incident = self._row(conn, incident_id)
-                        review = self._review_row(conn, incident_id)
-                        if incident["state"] == "APPROVAL_EXPIRED":
-                            outcome, error = "EXPIRED", ReviewConflict("Review has expired.")
-                        elif incident["state"] != "AWAITING_HUMAN_APPROVAL" or review is None or review["decision"] is not None:
-                            outcome, error = "CONFLICT", ReviewConflict("Review is unavailable or already decided.")
-                        elif (not hmac.compare_digest(expected_digest, review["proposal_digest"])
-                              or incident["analysis_result"] is None
-                              or not hmac.compare_digest(_digest(incident["analysis_result"]), review["proposal_digest"])):
-                            outcome, error = "DIGEST_MISMATCH", ReviewConflict("Reviewed proposal does not match.")
-                        elif now < review["opened_at"]:
-                            outcome, error = "CLOCK_INVALID", ReviewConflict("Review clock precedes creation.")
-                        elif not self._stored_policy_valid(conn, incident):
-                            outcome, error = "POLICY_DENIED", ReviewConflict("Current remediation policy denied the review.")
-                        else:
-                            expires = min(now + APPROVAL_TTL_SECONDS, review["review_expires_at"]) if decision == "APPROVED" else None
-                            updated = conn.execute("""
-                                UPDATE incident_reviews SET decision=?,reviewer_id=?,decided_at=?,reason=?,
-                                    approval_expires_at=? WHERE incident_id=? AND decision IS NULL
-                            """, (decision, reviewer_id, now, reason.strip(), expires, incident_id))
-                            if updated.rowcount != 1:
-                                raise RuntimeError("Review decision transaction lost its row.")
-                            conn.execute("UPDATE incidents SET state=?,updated_at=? WHERE incident_id=?",
-                                         (decision, now, incident_id))
-                            self._history(conn, incident_id, "AWAITING_HUMAN_APPROVAL", decision, now, {
-                                "event": "review_approved" if decision == "APPROVED" else "review_rejected",
-                                "reviewer_id": reviewer_id, "proposal_digest": expected_digest,
-                                "reason": reason.strip(), "approval_expires_at": expires,
-                            })
-                            outcome = decision
-                            result = dict(self._review_row(conn, incident_id))
+                    outcome, error, result = self._decide_authenticated_review(
+                        conn, incident_id, reviewer, expected_digest, decision, reason, now)
             self._audit_attempt(conn, incident_id, reviewer_id, authenticated_id, decision, now, outcome)
         if error is not None:
             raise error
         return result
+
+    def _decide_authenticated_review(self, conn, incident_id, reviewer, expected_digest, decision, reason, now):
+        """Apply policy/expiry/digest/scope checks under the authenticated caller's transaction."""
+        result, error = None, None
+        reviewer_id = reviewer["reviewer_id"]
+        incident = conn.execute("SELECT * FROM incidents WHERE incident_id=?", (incident_id,)).fetchone()
+        if not self._in_scope(reviewer, incident):
+            outcome, error = "SCOPE_DENIED", ReviewerAuthorizationError("Reviewer authorization denied.")
+        else:
+            self._expire_reviews(conn, now, incident_id=incident_id)
+            incident = self._row(conn, incident_id)
+            review = self._review_row(conn, incident_id)
+            if incident["state"] == "APPROVAL_EXPIRED":
+                outcome, error = "EXPIRED", ReviewConflict("Review has expired.")
+            elif incident["state"] != "AWAITING_HUMAN_APPROVAL" or review is None or review["decision"] is not None:
+                outcome, error = "CONFLICT", ReviewConflict("Review is unavailable or already decided.")
+            elif (not hmac.compare_digest(expected_digest, review["proposal_digest"])
+                  or incident["analysis_result"] is None
+                  or not hmac.compare_digest(_digest(incident["analysis_result"]), review["proposal_digest"])):
+                outcome, error = "DIGEST_MISMATCH", ReviewConflict("Reviewed proposal does not match.")
+            elif now < review["opened_at"]:
+                outcome, error = "CLOCK_INVALID", ReviewConflict("Review clock precedes creation.")
+            elif not self._stored_policy_valid(conn, incident):
+                outcome, error = "POLICY_DENIED", ReviewConflict("Current remediation policy denied the review.")
+            else:
+                expires = min(now + APPROVAL_TTL_SECONDS, review["review_expires_at"]) if decision == "APPROVED" else None
+                updated = conn.execute("""
+                    UPDATE incident_reviews SET decision=?,reviewer_id=?,decided_at=?,reason=?,
+                        approval_expires_at=? WHERE incident_id=? AND decision IS NULL
+                """, (decision, reviewer_id, now, reason.strip(), expires, incident_id))
+                if updated.rowcount != 1:
+                    raise RuntimeError("Review decision transaction lost its row.")
+                conn.execute("UPDATE incidents SET state=?,updated_at=? WHERE incident_id=?",
+                             (decision, now, incident_id))
+                self._history(conn, incident_id, "AWAITING_HUMAN_APPROVAL", decision, now, {
+                    "event": "review_approved" if decision == "APPROVED" else "review_rejected",
+                    "reviewer_id": reviewer_id, "proposal_digest": expected_digest,
+                    "reason": reason.strip(), "approval_expires_at": expires,
+                })
+                outcome = decision
+                result = dict(self._review_row(conn, incident_id))
+        return outcome, error, result
 
     def review_for(self, incident_id, *, reviewer_id, token):
         """View the bound proposal and evidence only within the reviewer's scope."""

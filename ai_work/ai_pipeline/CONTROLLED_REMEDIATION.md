@@ -49,7 +49,7 @@ The executor does not promise exactly-once Kubernetes side effects.
 
 Install project requirements and use the same private SQLite database as the
 Watcher/worker. Stop all old processes and back up the database before
-upgrading (current schema v6). See [human approval](HUMAN_APPROVAL.md) for reviewing
+upgrading (current schema v7). See [human approval](HUMAN_APPROVAL.md) for reviewing
 and approving. Never manually edit the approval or execution tables.
 
 The demo Deployment currently has one replica and is not opted in, so it

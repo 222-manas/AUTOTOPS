@@ -22,9 +22,9 @@ flowchart TD
 ## Start the pipeline (PowerShell)
 
 Install dependencies in the same Python environment before running the processes.
-Before upgrading from Parts 2–6, stop **all** old Watcher/worker/CLI processes
+Before upgrading from Parts 2–7, stop **all** old Watcher/worker/CLI processes
 and back up the database using SQLite's backup API or a consistent snapshot.
-The current version upgrades recognized schema-v1/v2/v3/v4/v5 databases to schema v6.
+The current version upgrades recognized schema-v1/v2/v3/v4/v5/v6 databases to schema v7.
 It adds any missing retry fields and preserves snapshots, existing history, active
 leases and signal cooldowns. Pre-policy approval-pending results are retained but
 escalated for manual review. Policy-validated prior results receive reviews with

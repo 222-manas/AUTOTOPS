@@ -21,6 +21,7 @@ from jsonschema import ValidationError, validate
 from ai_work.ai_pipeline.approval_store import ApprovalStoreMixin
 from ai_work.ai_pipeline.execution_store import ExecutionStoreMixin
 from ai_work.ai_pipeline.recovery_store import RecoveryStoreMixin
+from ai_work.ai_pipeline.api_store import ApiStoreMixin
 
 from ai_work.ai_pipeline.fixer.proposal import POLICY_VERSION, RemediationProposal
 
@@ -34,7 +35,7 @@ STATES = ("DETECTED", "ANALYZING", "ANALYSIS_FAILED", "AWAITING_HUMAN_APPROVAL",
           "EXECUTION_SUBMITTED", "EXECUTION_FAILED", "EXECUTION_UNKNOWN", "EXECUTION_BLOCKED")
 V5_STATES = STATES
 STATES = V5_STATES + ("RESOLVED", "RECOVERY_ESCALATED")
-VERSION = 6
+VERSION = 7
 APPLICATION_ID = 0x41544F50  # "ATOP"
 LOG = logging.getLogger("autotops.incident_store")
 
@@ -118,7 +119,7 @@ class RetryPolicy:
         return min(self.max_backoff, self.base_backoff * 2 ** max(0, attempts - 1))
 
 
-class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin, RecoveryStoreMixin):
+class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin, RecoveryStoreMixin, ApiStoreMixin):
     def __init__(self, path, *, clock=time.time):
         self.path = Path(path)
         self.clock = clock
@@ -159,7 +160,7 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin, RecoveryStoreMixin)
             app_id = conn.execute("PRAGMA application_id").fetchone()[0]
             if version == VERSION and app_id == APPLICATION_ID:
                 return
-            if version in (1, 2, 3, 4, 5) and app_id == APPLICATION_ID:
+            if version in (1, 2, 3, 4, 5, 6) and app_id == APPLICATION_ID:
                 if version == 1:
                     self._migrate_v2(conn)
                 if version <= 2:
@@ -168,7 +169,9 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin, RecoveryStoreMixin)
                     self._migrate_v4(conn)
                 if version <= 4:
                     self._migrate_v5(conn)
-                self._migrate_v6(conn)
+                if version <= 5:
+                    self._migrate_v6(conn)
+                self._migrate_v7(conn)
                 return
             if version != 0 or app_id != 0:
                 raise RuntimeError("Not a supported AutoTops incident database.")
@@ -233,6 +236,7 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin, RecoveryStoreMixin)
             self._migrate_v4(conn)
             self._migrate_v5(conn)
             self._migrate_v6(conn)
+            self._migrate_v7(conn)
         # If another process opened the just-initialized database, WAL setup can
         # briefly be busy. SQLite rollback-journal transactions remain durable.
         try:
@@ -334,6 +338,12 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin, RecoveryStoreMixin)
         self._expire_recoveries(conn, now)
         if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise RuntimeError("Foreign key integrity check failed during recovery migration.")
+        conn.execute("PRAGMA user_version=6")
+
+    def _migrate_v7(self, conn):
+        self._create_api_schema(conn)
+        if conn.execute("PRAGMA foreign_key_check").fetchone() is not None:
+            raise RuntimeError("Foreign key integrity check failed during API migration.")
         conn.execute(f"PRAGMA user_version={VERSION}")
 
     @staticmethod
@@ -714,7 +724,10 @@ class IncidentStore(ApprovalStoreMixin, ExecutionStoreMixin, RecoveryStoreMixin)
             row = self._row(conn, incident_id)
             if row["state"] not in ("DETECTED", "ANALYSIS_FAILED", "AWAITING_HUMAN_APPROVAL", "APPROVED"):
                 raise LifecycleError("Escalation is not allowed during active analysis or from terminal review states.")
-            conn.execute("UPDATE incidents SET state='ESCALATED',updated_at=?,next_attempt_at=NULL WHERE incident_id=?",
-                         (now, incident_id))
-            self._history(conn, incident_id, row["state"], "ESCALATED", now,
-                          {"event": "escalated", "reason": reason})
+            self._escalate_in_transaction(conn, row, now, reason.strip())
+
+    def _escalate_in_transaction(self, conn, row, now, reason):
+        conn.execute("UPDATE incidents SET state='ESCALATED',updated_at=?,next_attempt_at=NULL WHERE incident_id=?",
+                     (now, row["incident_id"]))
+        self._history(conn, row["incident_id"], row["state"], "ESCALATED", now,
+                      {"event": "escalated", "reason": reason})

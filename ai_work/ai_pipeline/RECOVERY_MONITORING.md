@@ -10,7 +10,8 @@ hold only after independent Kubernetes and Prometheus checks pass repeatedly.
 
 Stop **all** earlier-version processes and back up the private SQLite database
 before upgrading. Schema v6 accepts recognized v1–v5 databases; previous
-execution and approval records are preserved. Use one database, one trusted
+execution and approval records are preserved. Current Part 8 schema v7 adds
+scoped API account/session/audit tables without changing recovery records. Use one database, one trusted
 cluster, and its matching trusted Prometheus instance. The worker must use the
 same exact kubeconfig context name (or in-cluster mode) as the execution record.
 The context name is not a cryptographic cluster identifier.

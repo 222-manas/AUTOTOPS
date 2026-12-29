@@ -144,6 +144,9 @@ expire, not restart their clock. Policy-invalid prior results are escalated
 without deleting the result. Existing older versions reject schema v4. Part 6 upgrades to v5, preserving
 review decisions and their original deadlines. Part 7 schema v6 preserves
 these records while adding recovery monitoring and outcome verification.
+Part 8 schema v7 adds [scoped API accounts and sessions](API_GUIDE.md), with
+linked reviewer identities and the same transactional decision policy. The
+API does not execute remediation; account disable revokes linked approval.
 
 Offline suites cover wrong credentials/scope, no raw credential exposure,
 forged fingerprints, duplicate and concurrent decisions, expiry at exact

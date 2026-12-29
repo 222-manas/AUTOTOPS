@@ -1,12 +1,13 @@
-# V1 Parts 2–7 — Durable incident storage and lifecycle
+# V1 Parts 2–8 — Durable incident storage and lifecycle
 
 This increment adds a local SQLite database using Python's standard library.
-It does not introduce a server database or web API. The existing
+It remains a single-host SQLite store; Part 8 introduces a scoped web API without replacing the database. The existing
 JSON runner and manual store CLI remain available. Part 3 adds the separate
 [automatic background worker](ANALYSIS_WORKER.md); Part 5 adds persistent scoped
 [human reviews](HUMAN_APPROVAL.md); Part 6 adds a separate
 [controlled executor](CONTROLLED_REMEDIATION.md); Part 7 adds a read-only
-[recovery worker](RECOVERY_MONITORING.md).
+[recovery worker](RECOVERY_MONITORING.md); Part 8 adds a separate
+[FastAPI interface](API_GUIDE.md).
 
 ## Source of truth
 
@@ -22,6 +23,9 @@ JSON runner and manual store CLI remain available. Part 3 adds the separate
 | execution_events | Append-only execution and preview history |
 | recoveries | Persistent recovery queue, deadline, fenced lease, observations and outcome |
 | recovery_events | Append-only recovery audit history |
+| api_users / api_sessions | Scoped account password hashes and expiring session digests |
+| api_login_buckets | Bounded persistent login rate limiting |
+| api_audit | Account/login/decision/denial/audit-access history without credentials |
 
 New incident insertion, signal suppression, and initial history are one
 transaction. Concurrent detection attempts for the same signal/cooldown
@@ -94,7 +98,8 @@ execution states, claim deadlines and audit history. An accepted eviction is
 not recovery or resolution. Part 7 schema v6 schedules durable recovery after
 SUBMITTED or UNKNOWN without changing original execution outcomes. Verification
 resolves and releases the workload hold atomically; timeout escalates and
-retains the hold. See
+retains the hold. Part 8 schema v7 adds API account/session/audit tables
+without changing prior incident, review, execution or recovery records. See
 [scoped human reviews](HUMAN_APPROVAL.md) for authorization and migration.
 Escalation is a local administrative record, not a notification or a fix.
 See [controlled remediation](CONTROLLED_REMEDIATION.md) for execution claims,

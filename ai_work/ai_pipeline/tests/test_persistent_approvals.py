@@ -336,7 +336,8 @@ def test_v3_migration_preserves_signals_results_history_and_deadlines(tmp_path):
     claim = store.claim_analysis("INC-OTHER")
     # Simulate schema v3 (before any review tables), retaining real FK rows.
     with sqlite3.connect(path) as conn:
-        for table in ("recovery_events", "recoveries", "execution_events", "executions", "review_attempts", "incident_reviews", "reviewer_history", "reviewers"):
+        conn.execute("DROP INDEX api_incident_scope")
+        for table in ("api_audit", "api_login_buckets", "api_sessions", "api_users", "recovery_events", "recoveries", "execution_events", "executions", "review_attempts", "incident_reviews", "reviewer_history", "reviewers"):
             conn.execute(f"DROP TABLE {table}")
         conn.execute("PRAGMA user_version=3")
     clock[0] += 20
@@ -350,7 +351,7 @@ def test_v3_migration_preserves_signals_results_history_and_deadlines(tmp_path):
     assert upgraded.signal_count() == 1
     upgraded.finish_analysis("INC-OTHER", claim.token, process_incident_data(claim.incident))
     with sqlite3.connect(path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (6,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (7,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
     assert IncidentStore(path, clock=lambda: clock[0]).get("INC-REVIEW") == updated
 
@@ -360,7 +361,8 @@ def test_v3_migration_does_not_extend_expired_review(tmp_path):
     store = IncidentStore(path, clock=lambda: 100)
     prepare(store)
     with sqlite3.connect(path) as conn:
-        for table in ("recovery_events", "recoveries", "execution_events", "executions", "review_attempts", "incident_reviews", "reviewer_history", "reviewers"):
+        conn.execute("DROP INDEX api_incident_scope")
+        for table in ("api_audit", "api_login_buckets", "api_sessions", "api_users", "recovery_events", "recoveries", "execution_events", "executions", "review_attempts", "incident_reviews", "reviewer_history", "reviewers"):
             conn.execute(f"DROP TABLE {table}")
         conn.execute("PRAGMA user_version=3")
     upgraded = IncidentStore(path, clock=lambda: 100 + REVIEW_TTL_SECONDS)

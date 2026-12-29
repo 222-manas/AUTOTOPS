@@ -396,6 +396,9 @@ def test_v4_migration_preserves_approved_review_and_can_claim(approved):
     store, clock, digest, _ = approved
     previous = store.get(ID)
     with sqlite3.connect(store.path) as conn:
+        for table in ("api_audit", "api_login_buckets", "api_sessions", "api_users"):
+            conn.execute(f"DROP TABLE {table}")
+        conn.execute("DROP INDEX api_incident_scope")
         conn.execute("DROP TABLE recovery_events")
         conn.execute("DROP TABLE recoveries")
         conn.execute("DROP TABLE execution_events")
@@ -405,7 +408,7 @@ def test_v4_migration_preserves_approved_review_and_can_claim(approved):
     assert migrated.get(ID) == previous
     assert claim(migrated, digest).target.pod_uid == UID
     with sqlite3.connect(store.path) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (6,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (7,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
