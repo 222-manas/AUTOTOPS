@@ -286,3 +286,10 @@ dialog::backdrop{background:#020710a6;backdrop-filter:blur(3px)}
   .drawer-actions .button{font-size:11px;padding:6px 7px}
   .drawer-actions .icon-button{width:34px;height:34px}
 }
+/* Keep absolutely positioned screen-reader table labels inside their own
+   scrolling table. The page itself must not acquire horizontal overflow. */
+.table-scroll{position:relative;max-width:100%}
+@media(max-width:700px){
+  html,body{overflow-x:clip;max-width:100%}
+  .drawer-content>.detail-section{flex:none}
+}

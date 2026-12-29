@@ -125,7 +125,7 @@ def test_viewer_mobile_scope_and_revocation(live, browser):
     page = browser.new_page(viewport={"width": 390, "height": 844}, is_mobile=True, device_scale_factor=1)
     sign_in(page, url, "viewer")
     preview(page, "mobile-dashboard")
-    assert page.evaluate("document.documentElement.scrollWidth <= window.innerWidth")
+    assert page.evaluate("document.documentElement.scrollWidth <= 390 && window.innerWidth <= 390")
     page.get_by_label("Toggle navigation").click()
     expect(page.locator("#sidebar")).to_have_class("sidebar open")
     page.get_by_role("button", name="Incidents", exact=True).click()
