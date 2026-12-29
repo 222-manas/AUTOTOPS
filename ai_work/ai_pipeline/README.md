@@ -5,9 +5,10 @@ This component consumes durable incidents or normalized incident JSON from the o
 ## Modules
 
 - `approval_store.py` — durable reviewer authorization, decisions, expiry and audit. See [human approval guide](HUMAN_APPROVAL.md).
+- `execution_store.py` / `execute_remediation.py` — persistent claims and explicitly invoked Kubernetes eviction, with server dry-run by default. See [controlled remediation](CONTROLLED_REMEDIATION.md).
 - `incident_loader.py` — loads and validates the shared incident JSON contract.
 - `diagnoser/` — diagnostic context, exact evidence references, mock/Ollama diagnosis, and strict output validation.
-- `fixer/` — deterministic remediation policy, legacy approval manager, and dry-run execution handoff. See [policy guide](REMEDIATION_POLICY.md).
+- `fixer/` — deterministic remediation policy, legacy approval manager, dry-run execution handoff, and the restricted Kubernetes adapter. See [policy guide](REMEDIATION_POLICY.md).
 - `recovery/` — recovery-result validation.
 - `reporter/` — incident report generation.
 - `analysis_worker.py` / `analysis_task.py` — durable automatic background analysis, deadline isolation, bounded retries and restart recovery. See [worker guide](ANALYSIS_WORKER.md).
@@ -41,4 +42,4 @@ python -m ai_work.ai_pipeline.runner .\ai_work\examples\incident-CrashLoopBackOf
 
 The result includes the incident, validated diagnosis, and remediation proposal. Its status is `AWAITING_HUMAN_APPROVAL`. The runner does not approve, execute, or claim recovery. Authoritative approvals require the persistent store and scoped reviewer flow; the JSON runner alone does not authorize anything.
 
-**Execution boundary:** the pipeline validates diagnoses and prepares approval-gated remediation handoffs. Tests simulate execution and recovery; they do not prove real Kubernetes resources were changed.
+**Execution boundary:** the analysis pipeline prepares handoffs only. The separate Part 6 executor can submit a controlled single-pod eviction after current approval and live safeguards. See the [operator guide](CONTROLLED_REMEDIATION.md). Tests simulate execution and recovery; they do not prove real Kubernetes resources were changed.

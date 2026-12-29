@@ -150,10 +150,21 @@ owner provisions a reviewer for an exact namespace/service; the reviewer uses
 a generated bearer token (stored only as a digest) to inspect and decide the
 exact analysis fingerprint. Approvals expire after at most 15 minutes or the
 original review deadline, whichever comes first. Rejection, expiration,
-revocation and duplicate attempts are recorded; nothing executes.
+revocation and duplicate attempts are recorded; the approval commands do not execute anything.
 See the [human approval guide](ai_work/ai_pipeline/HUMAN_APPROVAL.md) for
 provisioning, secure input, decisions, audit, migration and the trust boundary.
 The current CLI is single-host and does not implement public user accounts.
+
+## Controlled Kubernetes remediation (V1 Part 6)
+
+The separate trusted-operator executor defaults to server-side dry-run. A real
+request requires an exact current approval, explicit execution and pod UID
+confirmation, a durable claim, fresh live safety checks, an opted-in replicated
+Deployment and a matching disruption budget. Only a graceful eviction of one
+approved failing pod is permitted. Uncertain outcomes cannot be replayed.
+See the [controlled remediation guide](ai_work/ai_pipeline/CONTROLLED_REMEDIATION.md)
+for the CLI, scoped RBAC, requirements, audit, migration and recovery limits.
+The existing demo deployment is not opted in and remains unchanged.
 
 ## Demo deployment
 
@@ -171,11 +182,12 @@ Install and configure Prometheus, Grafana, and Loki before starting the Watcher.
 
 ## Execution boundary
 
-The AI pipeline validates diagnoses and prepares approval-gated remediation handoffs. Automated tests simulate execution and recovery; they do **not** demonstrate that real Kubernetes resources were remediated. A production executor must enforce authorization and approval before cluster-changing actions.
+The AI pipeline validates diagnoses and prepares approval-gated remediation handoffs. Part 6 adds a separate controlled executor; no Watcher, worker or legacy dry-run demo executes remediation automatically. Automated tests simulate Kubernetes execution and recovery; they do **not** demonstrate that real Kubernetes resources were remediated. Accepted eviction is not verified recovery, and public production deployment requires additional controls.
 
 ## Validation Results
 
 ### Automated Tests
+- V1 Part 6: local offline regression suite **286 passed** (50 Watcher + 236 AI pipeline tests, including 47 new controlled-execution cases). Includes persistent claims, approval revalidation, UID preconditions, server dry-run request construction, RBAC, PDB safeguards, concurrency and unknown outcomes. No live Kubernetes or Ollama service used.
 - V1 Part 5: local offline regression suite **239 passed** (50 Watcher + 189 AI pipeline/storage/worker/policy/approval tests). Includes scoped credentials, persistent approvals/rejections, concurrent decisions, expiry, revocation, digest tampering, CLI subprocesses and v3 upgrade. No live Kubernetes or Ollama service used.
 - V1 Part 4: local offline regression suite **207 passed** (50 Watcher + 157 AI pipeline/storage/worker/policy tests). Includes mocked Ollama HTTP, strict model output validation, proposal tampering, policy gates and upgrade from pre-policy DB. Live Ollama and Kubernetes were not used.
 - V1 Part 3: local non-Ollama regression suite **145 passed** (50 Watcher + 95 AI pipeline/storage/worker tests). Includes automatic Watcher-to-worker integration even when JSON export fails, subprocess deadlines, durable retries, restart recovery and v1 database upgrade. No live Kubernetes or Ollama service was used.

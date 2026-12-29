@@ -319,31 +319,32 @@ class ApprovalStoreMixin:
             raise error
         return result
 
-    def active_approval(self, incident_id, expected_digest):
-        """Return an exact, still-valid approval for trusted future components.
+    def _active_approval_row(self, conn, incident_id, expected_digest, now, *, expected_state="APPROVED"):
+        """Internal check under the caller's transaction; no transferable permit."""
+        incident = conn.execute("SELECT * FROM incidents WHERE incident_id=?", (incident_id,)).fetchone()
+        review = self._review_row(conn, incident_id)
+        if (incident is not None and incident["state"] == expected_state and review is not None
+                and review["decision"] == "APPROVED" and review["decided_at"] <= now
+                and now < review["approval_expires_at"] and _matches(DIGEST, expected_digest)
+                and hmac.compare_digest(expected_digest, review["proposal_digest"])
+                and incident["analysis_result"] is not None
+                and hmac.compare_digest(_digest(incident["analysis_result"]), review["proposal_digest"])
+                and self._stored_policy_valid(conn, incident)):
+            reviewer = conn.execute("SELECT * FROM reviewers WHERE reviewer_id=?",
+                                    (review["reviewer_id"],)).fetchone()
+            if reviewer is not None and reviewer["revoked_at"] is None and self._in_scope(reviewer, incident):
+                return review
+        return None
 
-        This is a read/check, NOT an execution permit. A future executor must
-        recheck it in its own atomic execution-claim transaction.
-        """
+    def active_approval(self, incident_id, expected_digest):
+        """Check current approval; only the execution transaction can arm dispatch."""
         if not _matches(INCIDENT_ID, incident_id) or not _matches(DIGEST, expected_digest):
             raise ReviewConflict("No active matching approval.")
-        result = None
         with self._connection(write=True) as conn:
             now = self.clock()
             self._expire_reviews(conn, now, incident_id=incident_id)
-            incident = conn.execute("SELECT * FROM incidents WHERE incident_id=?", (incident_id,)).fetchone()
-            review = self._review_row(conn, incident_id)
-            if (incident is not None and incident["state"] == "APPROVED" and review is not None
-                    and review["decision"] == "APPROVED" and review["decided_at"] <= now
-                    and now < review["approval_expires_at"] and _matches(DIGEST, expected_digest)
-                    and hmac.compare_digest(expected_digest, review["proposal_digest"])
-                    and incident["analysis_result"] is not None
-                    and hmac.compare_digest(_digest(incident["analysis_result"]), review["proposal_digest"])
-                    and self._stored_policy_valid(conn, incident)):
-                reviewer = conn.execute("SELECT * FROM reviewers WHERE reviewer_id=?",
-                                        (review["reviewer_id"],)).fetchone()
-                if reviewer is not None and reviewer["revoked_at"] is None and self._in_scope(reviewer, incident):
-                    result = dict(review)
+            row = self._active_approval_row(conn, incident_id, expected_digest, now)
+            result = dict(row) if row is not None else None
         if result is None:
             raise ReviewConflict("No active matching approval.")
         return result

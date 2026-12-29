@@ -83,6 +83,9 @@ def main(argv=None):
     cmd.add_argument("incident_id", nargs="?")
     cmd.add_argument("--limit", type=int, default=100)
     sub.add_parser("expire-reviews")
+    sub.add_parser("expire-executions")
+    cmd = sub.add_parser("execution-history")
+    cmd.add_argument("incident_id")
     cmd = sub.add_parser("export-pending")
     cmd.add_argument("--out-dir", default=os.getenv("INCIDENT_DIR", str(Path.home() / "autotops" / "incidents")))
     args = parser.parse_args(argv)
@@ -129,6 +132,10 @@ def main(argv=None):
             result = store.review_attempts(args.incident_id, limit=args.limit)
         elif args.command == "expire-reviews":
             result = {"expired": store.expire_reviews()}
+        elif args.command == "expire-executions":
+            result = {"expired": store.expire_executions()}
+        elif args.command == "execution-history":
+            result = store.execution_history(args.incident_id)
         elif args.command == "review":
             result = store.review_for(args.incident_id, reviewer_id=args.reviewer, token=_reviewer_token(args))
         elif args.command in ("approve", "reject"):

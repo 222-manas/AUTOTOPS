@@ -112,7 +112,10 @@ Watcher integration verifies that committed incidents reach the policy even
 if JSON export fails.
 
 The current SQLite and CLI design is local/single-host. Part 5 supplies
-scoped local reviewer authentication, but no public account service or production executor. Existing legacy approval and
+scoped local reviewer authentication. Part 6 includes a separate
+[controlled single-pod eviction executor](CONTROLLED_REMEDIATION.md), not a
+general-purpose production executor. Scaling and rollback remain blocked;
+there is no public account service. Existing legacy approval and
 handoff classes are dry-run demonstration components, not authorization.
 Live model quality/structured output, Kubernetes verification, user access
 controls, log redaction, and production load/security tests remain pending.

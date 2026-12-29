@@ -127,10 +127,10 @@ execution_performed=false). The separate review decision and row lifecycle
 state are authoritative. The trusted `active_approval(incident_id, digest)`
 method checks current state, deadline, scope, revocation, fingerprint and
 current policy. It is only a check, **not** a transferable execution permit.
-Part 6 must atomically claim execution, revalidate approval and live workload
-identity, enforce least privilege, prevent replay, and verify action parameters
-before making any cluster change. Legacy approval/handoff demo classes do not
-satisfy these requirements.
+Part 6 adds a separate [controlled executor](CONTROLLED_REMEDIATION.md) that
+claims execution atomically, revalidates approval and live workload identity,
+uses restricted permissions and prevents replay. Legacy approval/handoff demo
+classes do not satisfy these requirements. Approval commands never dispatch.
 
 ## Database migration and tests
 
@@ -141,7 +141,8 @@ integrity. Recognized v1/v2 databases first receive prior migrations. For
 v3 approval-pending records, a current policy-valid result receives a review
 with its original analysis completion timestamp; older-than-one-hour reviews
 expire, not restart their clock. Policy-invalid prior results are escalated
-without deleting the result. Existing older versions reject schema v4.
+without deleting the result. Existing older versions reject schema v4. Part 6 upgrades to v5, preserving
+review decisions and their original deadlines.
 
 Offline suites cover wrong credentials/scope, no raw credential exposure,
 forged fingerprints, duplicate and concurrent decisions, expiry at exact

@@ -1,10 +1,11 @@
-# V1 Parts 2–5 — Durable incident storage and lifecycle
+# V1 Parts 2–6 — Durable incident storage and lifecycle
 
 This increment adds a local SQLite database using Python's standard library.
-It does not introduce a server database, web API or real executor. The existing
+It does not introduce a server database or web API. The existing
 JSON runner and manual store CLI remain available. Part 3 adds the separate
 [automatic background worker](ANALYSIS_WORKER.md); Part 5 adds persistent scoped
-[human reviews](HUMAN_APPROVAL.md).
+[human reviews](HUMAN_APPROVAL.md); Part 6 adds a separate
+[controlled executor](CONTROLLED_REMEDIATION.md).
 
 ## Source of truth
 
@@ -16,6 +17,8 @@ JSON runner and manual store CLI remain available. Part 3 adds the separate
 | reviewers / reviewer_history | Scoped reviewer credential digests and provisioning/revocation history |
 | incident_reviews | Exact analysis fingerprint, deadlines and immutable single decision |
 | review_attempts | Authorized and denied review operations (no token material) |
+| executions | Single durable claim per incident/pod UID, workload hold, baseline and outcome |
+| execution_events | Append-only execution and preview history |
 
 New incident insertion, signal suppression, and initial history are one
 transaction. Concurrent detection attempts for the same signal/cooldown
@@ -56,6 +59,11 @@ stateDiagram-v2
     AWAITING_HUMAN_APPROVAL --> APPROVAL_EXPIRED: deadline
     APPROVED --> APPROVAL_EXPIRED: approval deadline
     APPROVED --> ESCALATED: reviewer revoked or local operator
+    APPROVED --> EXECUTING: armed claim
+    APPROVED --> EXECUTION_BLOCKED: preflight fails
+    EXECUTING --> EXECUTION_SUBMITTED: eviction accepted
+    EXECUTING --> EXECUTION_FAILED: definitive refusal
+    EXECUTING --> EXECUTION_UNKNOWN: uncertain outcome
 ```
 
 A claim contains an opaque token and an expiration time (300 seconds by default).
@@ -74,9 +82,13 @@ not prove the LLM reasoning is accurate. Policy version and diagnoser provenance
 are recorded in completion history. Schema v4 upgrades recognized v1/v2/v3
 databases; pre-policy legacy approval-pending records are escalated with their
 old analysis preserved. Part 5 permits authorized APPROVED/REJECTED decisions
-with deadlines, but no execution, recovery or resolution. See
+with deadlines. Part 6 schema v5 preserves these reviews and adds durable
+execution states, claim deadlines and audit history. An accepted eviction is
+not recovery or resolution. See
 [scoped human reviews](HUMAN_APPROVAL.md) for authorization and migration.
 Escalation is a local administrative record, not a notification or a fix.
+See [controlled remediation](CONTROLLED_REMEDIATION.md) for execution claims,
+expiry reconciliation and workload holds.
 
 ## Configure and operate (PowerShell)
 
